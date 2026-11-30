@@ -283,7 +283,7 @@ impl<'a> UntypedIter<'a> {
 
                     // PdfCraft patch: an unfiltered inline image's byte length is determined by
                     // its parameters (and `/L` or `/Length` when present and consistent), so
-                    // `EI` inside its samples does not cut the image short (#3107).
+                    // `EI` inside its samples does not cut the image short (#3107, PR #3438).
                     match unfiltered_image_end(
                         stream_data,
                         &dict,
@@ -311,8 +311,8 @@ impl<'a> UntypedIter<'a> {
                         self.reader.read_bytes(pos)?;
 
                         if self.reader.peek_bytes(2) == Some(b"EI") {
-                            // If the following character is a regular character, then the token
-                            // is not `EI` (white space and delimiters both end it).
+                            // PdfCraft patch: if the following character is a regular character,
+                            // then the token is not `EI` (white space and delimiters both end it).
                             if self
                                 .reader
                                 .peek_bytes(3)
@@ -1021,7 +1021,8 @@ fn unfiltered_image_len(dict: &Dict<'_>) -> Option<usize> {
         (b"BitsPerComponent", b"BPC"),
         (b"ImageMask", b"IM"),
     ] {
-        if let (Some(full), Some(short)) = (dict.get::<Object<'_>>(full), dict.get::<Object<'_>>(short))
+        if let (Some(full), Some(short)) =
+            (dict.get::<Object<'_>>(full), dict.get::<Object<'_>>(short))
             && full != short
         {
             return None;
@@ -1086,12 +1087,20 @@ fn unfiltered_image_len(dict: &Dict<'_>) -> Option<usize> {
         }
         (components, bits)
     };
-    let row = width.checked_mul(components)?.checked_mul(bits)?.div_ceil(8);
+    let row = width
+        .checked_mul(components)?
+        .checked_mul(bits)?
+        .div_ceil(8);
     row.checked_mul(height)
 }
 
 /// PdfCraft patch: locate the deterministic `EI` terminator of an unfiltered inline image (#3107).
-fn unfiltered_image_end(data: &[u8], dict: &Dict<'_>, complete: bool, header_bytes: usize) -> UnfilteredEnd {
+fn unfiltered_image_end(
+    data: &[u8],
+    dict: &Dict<'_>,
+    complete: bool,
+    header_bytes: usize,
+) -> UnfilteredEnd {
     let Some(end_data) = unfiltered_image_len(dict) else {
         return UnfilteredEnd::Fallback;
     };
@@ -1135,7 +1144,10 @@ fn unfiltered_image_end(data: &[u8], dict: &Dict<'_>, complete: bool, header_byt
     if second != b'I' {
         return UnfilteredEnd::Fallback;
     }
-    let Some(end_after_ei) = end_data.checked_add(separator).and_then(|ei| ei.checked_add(2)) else {
+    let Some(end_after_ei) = end_data
+        .checked_add(separator)
+        .and_then(|ei| ei.checked_add(2))
+    else {
         return UnfilteredEnd::Fallback;
     };
     match rest.get(2) {
@@ -1392,13 +1404,21 @@ BT /F1 14 Tf 72 550 Td (After) Tj ET";
         );
         let expected = slice_instructions(data);
         for piece in 1..=data.len() {
-            assert_eq!(windowed_instructions(data, || piece), expected, "piece size {piece}");
+            assert_eq!(
+                windowed_instructions(data, || piece),
+                expected,
+                "piece size {piece}"
+            );
         }
     }
 
     #[test]
     fn oversized_unfiltered_inline_image_does_not_hold_following_content() {
-        for length in [crate::MAX_DECODED_STREAM - 1, crate::MAX_DECODED_STREAM, crate::MAX_DECODED_STREAM + 1] {
+        for length in [
+            crate::MAX_DECODED_STREAM - 1,
+            crate::MAX_DECODED_STREAM,
+            crate::MAX_DECODED_STREAM + 1,
+        ] {
             // The next BI supplies the existing EI heuristic's bounded look-ahead. The
             // stream is not exhausted: an impossible declaration must not pin this window.
             let data = format!(
@@ -1407,8 +1427,14 @@ BT /F1 14 Tf 72 550 Td (After) Tj ET";
             );
             let mut tokenizer = UntypedIter::new_window(data.as_bytes(), false);
             for expected in [b"BI".as_slice(), b"BT", b"Tj", b"ET"] {
-                let instruction = tokenizer.next_instruction().expect("following content survives");
-                assert_eq!(instruction.operator.as_ref(), expected, "declared length {length}");
+                let instruction = tokenizer
+                    .next_instruction()
+                    .expect("following content survives");
+                assert_eq!(
+                    instruction.operator.as_ref(),
+                    expected,
+                    "declared length {length}"
+                );
             }
         }
     }
@@ -1421,14 +1447,32 @@ BT /F1 14 Tf 72 550 Td (After) Tj ET";
             .expect("synthetic inline dictionary");
         let dict = inline.get_dict();
         let fits = crate::MAX_DECODED_STREAM - 5; // One sample + whitespace/EI/delimiter.
-        assert!(matches!(super::unfiltered_image_end(b"", dict, false, fits), super::UnfilteredEnd::NeedsMore));
-        assert!(matches!(super::unfiltered_image_end(b"x    ", dict, false, fits), super::UnfilteredEnd::Fallback));
-        assert!(matches!(super::unfiltered_image_end(b"x EI", dict, false, fits + 1), super::UnfilteredEnd::Fallback));
-        assert!(matches!(super::unfiltered_image_end(b"x EI", dict, true, usize::MAX), super::UnfilteredEnd::Found(1, 4)));
+        assert!(matches!(
+            super::unfiltered_image_end(b"", dict, false, fits),
+            super::UnfilteredEnd::NeedsMore
+        ));
+        assert!(matches!(
+            super::unfiltered_image_end(b"x    ", dict, false, fits),
+            super::UnfilteredEnd::Fallback
+        ));
+        assert!(matches!(
+            super::unfiltered_image_end(b"x EI", dict, false, fits + 1),
+            super::UnfilteredEnd::Fallback
+        ));
+        assert!(matches!(
+            super::unfiltered_image_end(b"x EI", dict, true, usize::MAX),
+            super::UnfilteredEnd::Found(1, 4)
+        ));
         for header in [fits + 1, usize::MAX] {
-            assert!(matches!(super::unfiltered_image_end(b"", dict, false, header), super::UnfilteredEnd::Fallback));
+            assert!(matches!(
+                super::unfiltered_image_end(b"", dict, false, header),
+                super::UnfilteredEnd::Fallback
+            ));
             // The guard is only for missing bytes, never a reason to reinterpret available samples.
-            assert!(matches!(super::unfiltered_image_end(b"x EI Q", dict, false, header), super::UnfilteredEnd::Found(1, 4)));
+            assert!(matches!(
+                super::unfiltered_image_end(b"x EI Q", dict, false, header),
+                super::UnfilteredEnd::Found(1, 4)
+            ));
         }
     }
 
@@ -1446,10 +1490,22 @@ BT /F1 14 Tf 72 550 Td (After) Tj ET";
         assert!(partial.next_instruction().is_none());
         assert!(partial.needs_more);
         assert_eq!(partial.committed, 0);
-        assert_eq!(operators(&data), [b"BI".to_vec(), b"BT".to_vec(), b"Tj".to_vec(), b"ET".to_vec()]);
+        assert_eq!(
+            operators(&data),
+            [
+                b"BI".to_vec(),
+                b"BT".to_vec(),
+                b"Tj".to_vec(),
+                b"ET".to_vec()
+            ]
+        );
         let expected = slice_instructions(&data);
         for piece in [4096, 64 << 10, data.len()] {
-            assert_eq!(windowed_instructions(&data, || piece), expected, "piece size {piece}");
+            assert_eq!(
+                windowed_instructions(&data, || piece),
+                expected,
+                "piece size {piece}"
+            );
         }
     }
 
@@ -1467,10 +1523,16 @@ BT /F1 14 Tf 72 550 Td (After) Tj ET";
         // and explicit /L matching computed length.
         let indexed_stream =
             b"BI /Width 5 /Height 2 /CS [/I /RGB 1 <000000ffffff>] /BPC 4 /L 6 ID 0EI Q! EI Q";
-        assert_eq!(operators(indexed_stream), vec![b"BI".to_vec(), b"Q".to_vec()]);
+        assert_eq!(
+            operators(indexed_stream),
+            vec![b"BI".to_vec(), b"Q".to_vec()]
+        );
         let expected_indexed = slice_instructions(indexed_stream);
         for piece in 1..=indexed_stream.len() {
-            assert_eq!(windowed_instructions(indexed_stream, || piece), expected_indexed);
+            assert_eq!(
+                windowed_instructions(indexed_stream, || piece),
+                expected_indexed
+            );
         }
 
         // Conflicting /W and /Width falls back to the heuristic scan; mismatched /L does not disrupt the verified layout.
@@ -1500,7 +1562,11 @@ BT /F1 14 Tf 72 550 Td (After) Tj ET";
             ("/W 15 /H 2 /CS /G /BPC 16 /L 60", 60),
             ("/W 47 /H 1 /CS /G /BPC 8 /L 5", 47),
         ] {
-            assert_eq!(operators(&case(params, len)), vec![b"BI".to_vec(), b"Q".to_vec()], "{params}");
+            assert_eq!(
+                operators(&case(params, len)),
+                vec![b"BI".to_vec(), b"Q".to_vec()],
+                "{params}"
+            );
         }
     }
 }

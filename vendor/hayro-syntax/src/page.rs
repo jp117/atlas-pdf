@@ -7,7 +7,8 @@ use crate::object::Name;
 use crate::object::Rect;
 use crate::object::Stream;
 use crate::object::dict::keys::*;
-use crate::object::{Object, ObjectLike};
+use crate::object::{MaybeRef, Object, ObjectLike};
+use crate::object::array::ArrayIter;
 use crate::reader::ReaderContext;
 use crate::sync::OnceLock;
 use crate::transform::Transform;
@@ -18,7 +19,6 @@ use crate::object::stream::Incremental;
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::collections::{BTreeSet, VecDeque};
-use crate::object::ObjectIdentifier;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Deref;
@@ -48,27 +48,17 @@ pub struct Pages<'a> {
 }
 
 impl<'a> Pages<'a> {
-    /// Create a new `Pages` object.
-    pub(crate) fn new(
+    /// Create a new `Pages` object within a bounded amount of page-tree work.
+    fn new(
         pages_dict: &Dict<'a>,
         ctx: &ReaderContext<'a>,
         xref: &'a XRef,
-    ) -> Option<Self> {
+        work_limit: usize,
+    ) -> Result<Self, PageTreeError> {
         let mut pages = vec![];
-        let pages_ctx = PagesContext::new();
-        // PdfCraft patch: guard against page-tree cycles (a `/Kids` entry pointing back up
-        // the tree), which otherwise recurse until the stack overflows.
-        let mut visited = BTreeSet::new();
-        resolve_pages(
-            pages_dict,
-            &mut pages,
-            pages_ctx,
-            Resources::new(Dict::empty(), None, ctx),
-            &mut visited,
-            0,
-        )?;
+        resolve_pages(pages_dict, &mut pages, ctx, work_limit)?;
 
-        Some(Self { pages, xref })
+        Ok(Self { pages, xref })
     }
 
     /// Create a new `Pages` object by bruteforce-searching.
@@ -76,9 +66,11 @@ impl<'a> Pages<'a> {
     /// Of course this could result in the order of pages being messed up, but
     /// this is still better than nothing.
     pub(crate) fn new_brute_force(ctx: &ReaderContext<'a>, xref: &'a XRef) -> Option<Self> {
+        crate::cancel::check(ctx.control())?;
         let mut pages = vec![];
 
         for object in xref.objects() {
+            crate::cancel::check(ctx.control())?;
             if let Some(dict) = object.into_dict()
                 && let Some(page) = Page::new(
                     &dict,
@@ -91,6 +83,7 @@ impl<'a> Pages<'a> {
             }
         }
 
+        crate::cancel::check(ctx.control())?;
         if pages.is_empty() {
             return None;
         }
@@ -112,8 +105,36 @@ impl<'a> Deref for Pages<'a> {
     }
 }
 
-/// PdfCraft patch: maximum page-tree depth (direct dictionaries have no id to track).
-const MAX_PAGE_TREE_DEPTH: usize = 256;
+/// Craft patch: bound traversal work, not valid indirect page-tree depth. The root
+/// and every raw `/Kids` entry consume one unit, including malformed, direct and
+/// repeated entries. This also bounds the stack, visited set and returned pages.
+/// Budget exhaustion or failed frame/page reservation rejects the whole traversal;
+/// it must not trigger the unbounded brute-force page-repair fallback.
+const MAX_PAGE_TREE_WORK: usize = 100_000;
+
+#[derive(Debug, PartialEq, Eq)]
+enum PageTreeError {
+    Malformed,
+    Limit,
+    Cancelled,
+}
+
+struct PageTreeFrame<'a> {
+    kids: ArrayIter<'a>,
+    ctx: PagesContext,
+    resources: Resources<'a>,
+}
+
+impl<'a> PageTreeFrame<'a> {
+    fn new(dict: &Dict<'a>, mut ctx: PagesContext, resources: Resources<'a>) -> Option<Self> {
+        ctx.media_box = dict.get::<Rect>(MEDIA_BOX).or(ctx.media_box);
+        ctx.crop_box = dict.get::<Rect>(CROP_BOX).or(ctx.crop_box);
+        ctx.rotate = dict.get::<i32>(ROTATE).or(ctx.rotate);
+        let resources = Resources::from_scope(dict.get::<Dict<'a>>(RESOURCES), resources);
+
+        Some(Self { kids: dict.get::<Array<'a>>(KIDS)?.raw_iter(), ctx, resources })
+    }
+}
 
 /// PdfCraft patch: the largest `/UserUnit` honoured, as in Acrobat (a larger value counts as
 /// this one).
@@ -122,55 +143,67 @@ const MAX_USER_UNIT: f64 = 75_000.0;
 fn resolve_pages<'a>(
     pages_dict: &Dict<'a>,
     entries: &mut Vec<Page<'a>>,
-    mut ctx: PagesContext,
-    resources: Resources<'a>,
-    visited: &mut BTreeSet<ObjectIdentifier>,
-    depth: usize,
-) -> Option<()> {
-    // PdfCraft patch: skip nodes already visited and absurdly deep trees.
-    if depth > MAX_PAGE_TREE_DEPTH {
-        return None;
+    reader_ctx: &ReaderContext<'a>,
+    work_limit: usize,
+) -> Result<(), PageTreeError> {
+    crate::cancel::check(reader_ctx.control()).ok_or(PageTreeError::Cancelled)?;
+    let mut remaining = work_limit.checked_sub(1).ok_or(PageTreeError::Limit)?;
+    let root =
+        PageTreeFrame::new(pages_dict, PagesContext::new(), Resources::new(Dict::empty(), None, reader_ctx)).ok_or(PageTreeError::Malformed)?;
+    let mut visited = BTreeSet::new();
+    if let Some(id) = pages_dict.obj_id() {
+        visited.insert(id);
     }
-    if let Some(id) = pages_dict.obj_id()
-        && !visited.insert(id)
-    {
-        return None;
-    }
-    if let Some(media_box) = pages_dict.get::<Rect>(MEDIA_BOX) {
-        ctx.media_box = Some(media_box);
-    }
+    let mut stack = Vec::new();
+    stack.try_reserve(1).map_err(|_| PageTreeError::Limit)?;
+    stack.push(root);
 
-    if let Some(crop_box) = pages_dict.get::<Rect>(CROP_BOX) {
-        ctx.crop_box = Some(crop_box);
-    }
+    while let Some(frame) = stack.last_mut() {
+        crate::cancel::check(reader_ctx.control()).ok_or(PageTreeError::Cancelled)?;
+        let Some(kid) = frame.kids.next() else {
+            stack.pop();
+            continue;
+        };
+        remaining = remaining.checked_sub(1).ok_or(PageTreeError::Limit)?;
 
-    if let Some(rotate) = pages_dict.get::<i32>(ROTATE) {
-        ctx.rotate = Some(rotate);
-    }
+        let dict = match kid {
+            MaybeRef::Ref(id) => {
+                // Check raw references before resolution: resolving a cyclic or
+                // invalid reference through a typed iterator can end that iterator
+                // and hide all later siblings. Leaves are deduplicated as well.
+                if !visited.insert(id.into()) {
+                    continue;
+                }
+                // Resolve each indirect child with the original document context,
+                // preserving decode limits without accumulating an ancestor chain.
+                reader_ctx.xref().get_with::<Dict<'a>>(id.into(), reader_ctx)
+            }
+            MaybeRef::NotRef(object) => object.into_dict(),
+        };
+        let Some(dict) = dict else {
+            continue;
+        };
 
-    let resources = Resources::for_page(
-        pages_dict.contains_key(RESOURCES).then(|| pages_dict.get::<Dict<'_>>(RESOURCES).unwrap_or_default()),
-        resources.clone(),
-    );
-
-    let kids = pages_dict.get::<Array<'a>>(KIDS)?;
-
-    for dict in kids.iter::<Dict<'_>>() {
         match dict.get::<Name<'_>>(TYPE).as_deref() {
             Some(PAGES) => {
-                resolve_pages(&dict, entries, ctx.clone(), resources.clone(), visited, depth + 1);
+                if let Some(child) = PageTreeFrame::new(&dict, frame.ctx.clone(), frame.resources.clone()) {
+                    stack.try_reserve(1).map_err(|_| PageTreeError::Limit)?;
+                    stack.push(child);
+                }
             }
             // Let's be lenient and assume it's a `Page` in case it's `None` or something else
             // (see corpus test case 0083781).
             _ => {
-                if let Some(page) = Page::new(&dict, &ctx, resources.clone(), false) {
+                if let Some(page) = Page::new(&dict, &frame.ctx, frame.resources.clone(), false) {
+                    entries.try_reserve(1).map_err(|_| PageTreeError::Limit)?;
                     entries.push(page);
                 }
             }
         }
     }
 
-    Some(())
+    crate::cancel::check(reader_ctx.control()).ok_or(PageTreeError::Cancelled)?;
+    Ok(())
 }
 
 /// The rotation of the page.
@@ -230,6 +263,10 @@ impl Piece<'_> {
         }
     }
 
+    fn incomplete(&self) -> bool {
+        matches!(self, Piece::Flate { state, .. } if !state.complete())
+    }
+
     /// Appends the next bytes of the piece to `out`, which may end at `limit` bytes.
     fn append_to(&mut self, out: &mut Vec<u8>, limit: usize) {
         match self {
@@ -276,9 +313,11 @@ impl<'a> ContentReader<'a> {
         // counted them against `MAX_DECODED_STREAM`.
         let mut whole_used = 0_usize;
         let mut accepting_pieces = true;
+        let mut truncated = false;
         for stream in streams {
             let newly_counted = counted.insert(stream.obj_id());
             if !accepting_pieces {
+                truncated = true;
                 if newly_counted {
                     compressed = compressed.saturating_add(stream.raw_data().len());
                 }
@@ -289,6 +328,7 @@ impl<'a> ContentReader<'a> {
             let left = cap.saturating_sub(whole_used);
             if matches!(&incremental, Incremental::Whole) && left == 0 {
                 accepting_pieces = false;
+                truncated = true;
                 if newly_counted {
                     compressed = compressed.saturating_add(stream.raw_data().len());
                 }
@@ -310,10 +350,18 @@ impl<'a> ContentReader<'a> {
                     pieces.push_back(Piece::Flate { data: raw, state });
                 }
                 Incremental::Whole => {
-                    let Ok(data) = stream.decoded_raw_within(raw, left) else {
+                    let limit = left.min(stream.dict().ctx().decode_limits().max_decoded_stream());
+                    let Ok(data) = stream.decoded_raw_within(raw, limit) else {
+                        truncated = true;
                         continue;
                     };
-                    let data = data.into_owned();
+                    let mut data = data.into_owned();
+                    // Whole-stream decoders may stop at the requested limit without exposing
+                    // completion. Treat reaching it as incomplete rather than certifying a prefix.
+                    if data.len() >= limit {
+                        truncated = true;
+                        data.truncate(limit);
+                    }
                     whole_used = whole_used.saturating_add(data.len());
                     materialized = materialized.saturating_add(data.len());
                     pieces.push_back(Piece::Whole { data, pos: 0 });
@@ -332,7 +380,7 @@ impl<'a> ContentReader<'a> {
             budget,
             produced: 0,
             materialized,
-            truncated: false,
+            truncated,
         }
     }
 
@@ -347,6 +395,7 @@ impl<'a> ContentReader<'a> {
                 break;
             };
             if piece.exhausted() {
+                self.truncated |= piece.incomplete();
                 self.pieces.pop_front();
                 continue;
             }
@@ -372,7 +421,8 @@ impl<'a> ContentReader<'a> {
         self.materialized
     }
 
-    /// Whether the content was cut short at its budget (see [`ContentReader`]).
+    /// Whether a stream was omitted, failed to decode, or reached a content budget.
+    /// This reports known incomplete input; it does not certify rendering fidelity.
     pub fn truncated(&self) -> bool {
         self.truncated
     }
@@ -455,8 +505,8 @@ impl<'a> Page<'a> {
             .map_or(1.0, |u| u.min(MAX_USER_UNIT) as f32);
 
         let ctx = resources.ctx.clone();
-        let resources = Resources::for_page(
-            dict.contains_key(RESOURCES).then(|| dict.get::<Dict<'_>>(RESOURCES).unwrap_or_default()),
+        let resources = Resources::from_scope(
+            dict.get::<Dict<'_>>(RESOURCES),
             resources,
         );
 
@@ -480,7 +530,10 @@ impl<'a> Page<'a> {
     }
 
     /// PdfCraft patch: the content of the page, to be read a piece at a time (see
-    /// [`ContentReader`]).
+    /// [`ContentReader`]). Bare Flate streams use the separate incremental content budget,
+    /// even when the document's ordinary materialization limit is lower. Consequently this
+    /// can yield more bytes than [`Page::page_stream`] for the same stream. Whole-stream
+    /// fallback decoders retain the document's ordinary limit.
     pub fn content_reader(&self) -> ContentReader<'a> {
         self.content_reader_within(MAX_DECODED_STREAM)
     }
@@ -718,6 +771,18 @@ pub struct Resources<'a> {
 }
 
 impl<'a> Resources<'a> {
+    /// Use an object's entire resource dictionary, or inherit the enclosing scope when absent.
+    ///
+    /// An explicit dictionary, including an empty one, replaces the enclosing resources;
+    /// missing names do not fall back individually. The enclosing reader context is retained
+    /// so indirect resources keep the document's cross-references and decode limits.
+    pub fn from_scope(resources: Option<Dict<'a>>, parent: Self) -> Self {
+        match resources {
+            Some(resources) => Self::new(resources, None, &parent.ctx),
+            None => parent,
+        }
+    }
+
     /// Create a new `Resources` object from a dictionary with a parent.
     pub fn from_parent(resources: Dict<'a>, parent: Self) -> Self {
         let ctx = parent.ctx.clone();
@@ -726,6 +791,8 @@ impl<'a> Resources<'a> {
     }
 
     // PdfCraft patch: page-tree inheritance stops at any present Resources dictionary.
+    // Atlas fork: unused in craft-libs' copy too; allowed so the vendored crate builds without warnings.
+    #[allow(dead_code)]
     fn for_page(resources: Option<Dict<'a>>, parent: Self) -> Self {
         let properties = resources.as_ref().map_or_else(|| parent.properties.clone(), |dict| dict.get::<Dict<'_>>(PROPERTIES).unwrap_or_default());
         let mut result = Self::from_parent(resources.unwrap_or_default(), parent);
@@ -853,7 +920,7 @@ pub const LETTER: Rect = Rect {
 };
 
 pub(crate) mod cached {
-    use crate::page::Pages;
+    use crate::page::{MAX_PAGE_TREE_WORK, PageTreeError, Pages};
     use crate::reader::ReaderContext;
     use crate::xref::XRef;
     use core::ops::Deref;
@@ -875,6 +942,10 @@ pub(crate) mod cached {
 
     impl CachedPages {
         pub(crate) fn new(xref: Arc<XRef>) -> Option<Self> {
+            Self::new_with_limit(xref, MAX_PAGE_TREE_WORK)
+        }
+
+        pub(super) fn new_with_limit(xref: Arc<XRef>, work_limit: usize) -> Option<Self> {
             // SAFETY:
             // - The XRef's location is stable in memory:
             //   - We wrapped it in a `Arc` (or `Rc` in `no_std`), which implements `StableDeref`.
@@ -885,16 +956,229 @@ pub(crate) mod cached {
             let xref_reference: &'static XRef = unsafe { core::mem::transmute(xref.deref()) };
 
             let ctx = ReaderContext::new(xref_reference, false);
-            let pages = xref_reference
-                .get_with(xref.trailer_data().pages_ref, &ctx)
-                .and_then(|p| Pages::new(&p, &ctx, xref_reference))
-                .or_else(|| Pages::new_brute_force(&ctx, xref_reference))?;
+            let pages = match xref_reference.get_with(xref.trailer_data().pages_ref, &ctx) {
+                Some(p) => match Pages::new(&p, &ctx, xref_reference, work_limit) {
+                    Ok(pages) => pages,
+                    Err(PageTreeError::Malformed) => Pages::new_brute_force(&ctx, xref_reference)?,
+                    // A limit is a failed load, never permission to bypass the bound
+                    // or return a partially walked page tree through repair.
+                    Err(PageTreeError::Limit | PageTreeError::Cancelled) => return None,
+                },
+                None => Pages::new_brute_force(&ctx, xref_reference)?,
+            };
 
             Some(Self { pages, _xref: xref })
         }
 
         pub(crate) fn get(&self) -> &Pages<'_> {
             &self.pages
+        }
+    }
+}
+
+#[cfg(test)]
+mod page_tree_tests {
+    use super::{MAX_PAGE_TREE_WORK, Rotation, cached};
+    use crate::object::{FromBytes, Name};
+    use crate::{DecodeLimits, Pdf};
+    use core::fmt::Write;
+
+    // Real xref offsets keep repair from masking page-tree traversal failures.
+    fn pdf_bytes(objects: &[String]) -> Vec<u8> {
+        let mut data = String::from("%PDF-1.7\n");
+        let mut offsets = vec![0];
+        for (index, object) in objects.iter().enumerate() {
+            offsets.push(data.len());
+            writeln!(data, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
+        }
+        let xref = data.len();
+        writeln!(data, "xref\n0 {}\n0000000000 65535 f ", offsets.len()).unwrap();
+        for offset in offsets.iter().skip(1) {
+            writeln!(data, "{offset:010} 00000 n ").unwrap();
+        }
+        writeln!(data, "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF", offsets.len()).unwrap();
+        data.into_bytes()
+    }
+
+    fn cached_with_limit(objects: &[String], limit: usize) -> Option<cached::CachedPages> {
+        let (xref, _) = crate::xref::root_xref(pdf_bytes(objects).into(), b"", DecodeLimits::default()).unwrap();
+        cached::CachedPages::new_with_limit(cached::Arc::new(xref), limit)
+    }
+
+    #[test]
+    fn cancellation_interrupts_initial_page_tree_construction() {
+        use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let armed = alloc::sync::Arc::new(AtomicBool::new(false));
+        let polls = alloc::sync::Arc::new(AtomicUsize::new(0));
+        let flag = armed.clone();
+        let counter = polls.clone();
+        let cancellation = crate::Cancellation::new(move || {
+            flag.load(Ordering::Relaxed) && counter.fetch_add(1, Ordering::Relaxed) + 1 == 100
+        });
+        let control = crate::cancel::Control::new(&cancellation);
+        let kids = (3..1003).map(|i| format!("{i} 0 R ")).collect::<String>();
+        let mut objects = vec![
+            String::from("<< /Type /Catalog /Pages 2 0 R >>"),
+            format!("<< /Type /Pages /Kids [{kids}] /Count 1000 >>"),
+        ];
+        objects.extend((0..1000).map(|_| String::from("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>")));
+        let (xref, _) = crate::xref::root_xref_controlled(pdf_bytes(&objects).into(), b"", DecodeLimits::default(), Some(control)).unwrap();
+        armed.store(true, Ordering::Relaxed);
+        assert!(cached::CachedPages::new(cached::Arc::new(xref)).is_none());
+        assert_eq!(polls.load(Ordering::Relaxed), 100);
+        assert_eq!(cached_with_limit(&objects, 100_000).unwrap().get().len(), 1000);
+    }
+
+    fn assert_deep_tree() {
+        let depth = 1024;
+        let font_id = depth + 3;
+        let mut objects = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
+        for level in 0..depth {
+            let attributes = if level == 0 {
+                "/MediaBox [0 0 100 200] /CropBox [2 3 90 180] /Rotate 90 /Resources << /Font << /Old << /BaseFont /Helvetica >> >> /ExtGState << /G << /CA 0.5 >> >> >>".to_string()
+            } else if level == depth / 2 {
+                format!("/MediaBox [0 0 300 400] /Rotate 180 /Resources << /Font << /New {font_id} 0 R >> >>")
+            } else {
+                String::new()
+            };
+            objects.push(format!("<< /Type /Pages /Kids [{} 0 R] /Count 1 {attributes} >>", level + 3));
+        }
+        objects.push(format!("<< /Type /Page /Parent {} 0 R >>", depth + 1));
+        objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_string());
+        let limits = DecodeLimits::default().with_max_decoded_stream(31);
+        let pdf = Pdf::new_with_limits(pdf_bytes(&objects), limits).unwrap();
+        assert_eq!(pdf.pages().len(), 1);
+        let page = &pdf.pages()[0];
+        assert_eq!(page.raw().obj_id().unwrap().obj_number, (depth + 2) as i32);
+        let media = page.media_box();
+        assert_eq!((media.x0, media.y0, media.x1, media.y1), (0.0, 0.0, 300.0, 400.0));
+        let crop = page.crop_box();
+        assert_eq!((crop.x0, crop.y0, crop.x1, crop.y1), (2.0, 3.0, 90.0, 180.0));
+        assert!(matches!(page.rotation(), Rotation::Flipped));
+        let old = Name::from_bytes(b"/Old").unwrap();
+        let new = Name::from_bytes(b"/New").unwrap();
+        let state = Name::from_bytes(b"/G").unwrap();
+        assert!(page.resources().get_font(&old).is_none());
+        assert!(page.resources().get_ext_g_state(&state).is_none());
+        assert_eq!(page.resources().get_font(&new).unwrap().get::<Name<'_>>(b"BaseFont").unwrap().as_ref(), b"Courier");
+        assert_eq!(page.ctx.decode_limits().max_decoded_stream(), 31);
+    }
+
+    #[test]
+    fn deeply_nested_indirect_page_tree_preserves_inheritance() {
+        assert_deep_tree();
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::Builder::new().stack_size(1 << 20).spawn(assert_deep_tree).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn cycles_invalid_children_and_duplicates_keep_later_siblings_in_order() {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 3 0 R 7 0 R 5 0 R] /Count 4 /MediaBox [0 0 200 300] /Rotate 90 >>",
+            "<< /Type /Pages /Kids [2 0 R 999 0 R null 5 0 R 6 0 R] /Rotate 180 >>",
+            "<< /Type /Page /MediaBox [0 0 40 40] >>",
+            "<< /Type /Page /MediaBox [0 0 50 50] >>",
+            "<< /Type /Pages /Kids [3 0 R 8 0 R] /Rotate 270 >>",
+            "<< /Type /Page /MediaBox [0 0 70 70] >>",
+            "<< /Type /Page /MediaBox [0 0 80 80] >>",
+        ]
+        .map(str::to_string);
+        let pages = cached_with_limit(&objects, MAX_PAGE_TREE_WORK).unwrap();
+        let ids: Vec<_> = pages.get().iter().map(|page| page.raw().obj_id().unwrap().obj_number).collect();
+        assert_eq!(ids, [5, 8, 4, 7]);
+        assert!(matches!(pages.get()[0].rotation(), Rotation::Flipped));
+        assert!(matches!(pages.get()[1].rotation(), Rotation::FlippedHorizontal));
+        assert!(matches!(pages.get()[2].rotation(), Rotation::Horizontal));
+        assert!(matches!(pages.get()[3].rotation(), Rotation::Horizontal));
+    }
+
+    #[test]
+    fn work_limit_counts_root_and_every_entry_and_never_repairs_partial_pages() {
+        for kids in ["3 0 R 3 0 R", "999 0 R 3 0 R", "null 3 0 R", "7 << /Type /Page /MediaBox [0 0 40 40] /Contents [] >>"] {
+            let objects = [
+                "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+                format!("<< /Type /Pages /Kids [{kids}] /Count 1 >>"),
+                // The fallback would find this page even after an exhausted walk.
+                "<< /Type /Page /MediaBox [0 0 40 40] /Contents [] >>".to_string(),
+            ];
+            for limit in 0..=2 {
+                assert!(cached_with_limit(&objects, limit).is_none(), "{kids}: limit {limit} must fail closed");
+            }
+            assert_eq!(cached_with_limit(&objects, 3).unwrap().get().len(), 1, "{kids}");
+        }
+    }
+
+    #[test]
+    fn malformed_root_keeps_existing_brute_force_repair() {
+        let objects = ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Count 1 >>", "<< /Type /Page /MediaBox [0 0 40 40] /Contents [] >>"]
+            .map(str::to_string);
+        let repaired = cached_with_limit(&objects, 1).unwrap();
+        assert_eq!(repaired.get().len(), 1);
+        assert_eq!(repaired.get()[0].raw().obj_id().unwrap().obj_number, 3);
+    }
+
+    fn raw_crop_unit_page(unit: f64, crop: [f64; 4]) -> Vec<u8> {
+        let bounds = crop.map(|n| n.to_string()).join(" ");
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [{bounds}] /CropBox [{bounds}] /UserUnit {unit} /Resources << >> /Contents [] >>"),
+        ];
+        pdf_bytes(&objects)
+    }
+
+    /// PdfCraft patch: a tiny crop box keeps a one-point floor after `/UserUnit`, not one raw unit.
+    #[test]
+    fn raw_crop_unit_floor_is_one_point_after_user_unit() {
+        for (unit, width, height) in [(1.0, 1.0, 1.0), (4096.0, 512.0, 1024.0), (75000.0, 9375.0, 18750.0)] {
+            let pdf = Pdf::new(raw_crop_unit_page(unit, [10.0, 20.0, 10.125, 20.25])).unwrap();
+            let page = &pdf.pages()[0];
+            assert_eq!(page.base_dimensions(), ((width / unit) as f32, (height / unit) as f32), "unit={unit}");
+        }
+        // In f32, the nearest reciprocal of 41 or 47 multiplies back to 0.99999994.
+        for unit in [1.0, 41.0, 47.0] {
+            let pdf = Pdf::new(raw_crop_unit_page(unit, [0.0, 0.0, 0.01, 0.01])).unwrap();
+            let page = &pdf.pages()[0];
+            let (width, height) = page.base_dimensions();
+            assert!(width * page.user_unit() >= 1.0 && height * page.user_unit() >= 1.0, "unit={unit}");
+            let (width, height) = page.render_dimensions();
+            assert!((1.0..=1.000001).contains(&width) && (1.0..=1.000001).contains(&height), "unit={unit}: {width} by {height}");
+        }
+        // A nearly-zero crop box still falls back to US Letter (PdfCraft patch 44).
+        for unit in [1.0, 4096.0, 75000.0] {
+            for side in [0.0, 0.0001] {
+                let pdf = Pdf::new(raw_crop_unit_page(unit, [0.0, 0.0, side, side])).unwrap();
+                let page = &pdf.pages()[0];
+                let expected = (super::LETTER.width() as f32, super::LETTER.height() as f32);
+                assert_eq!(page.base_dimensions(), expected, "unit={unit}, side={side}");
+                assert_eq!(page.render_dimensions(), (expected.0 * unit as f32, expected.1 * unit as f32));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod resources_scope_tests {
+    use super::Resources;
+    use crate::object::{Dict, FromBytes, Name};
+    use crate::reader::ReaderContext;
+
+    #[test]
+    fn explicit_scope_replaces_all_categories_and_absence_inherits() {
+        let enclosing = Dict::from_bytes(b"<< /Font << /F << /BaseFont /Helvetica >> >> /ExtGState << /G << /CA 0.5 >> >> >>").unwrap();
+        let parent = Resources::new(enclosing, None, ReaderContext::dummy_ref());
+        let font = Name::from_bytes(b"/F").unwrap();
+        let state = Name::from_bytes(b"/G").unwrap();
+        let inherited = Resources::from_scope(None, parent.clone());
+        assert!(inherited.get_font(&font).is_some());
+        assert!(inherited.get_ext_g_state(&state).is_some());
+
+        for bytes in [b"<< >>".as_slice(), b"<< /ProcSet [/PDF] >>", b"<< /Font << /Other << /BaseFont /Courier >> >> >>"] {
+            let own = Resources::from_scope(Some(Dict::from_bytes(bytes).unwrap()), parent.clone());
+            assert!(own.get_font(&font).is_none(), "an explicit scope must not borrow a font");
+            assert!(own.get_ext_g_state(&state).is_none(), "nor another missing resource category");
+            assert!(own.parent().is_none());
         }
     }
 }
@@ -1098,7 +1382,45 @@ mod content_reader_tests {
         let mut expected = first;
         expected.push(b' ');
         assert_eq!(out, expected);
-        assert!(!content.truncated());
+        assert!(content.truncated(), "omitted streams must not look complete");
+    }
+
+    #[test]
+    fn malformed_flate_and_failed_whole_streams_report_incomplete_content() {
+        for (data, filter) in [
+            (vec![0x78, 0x9c, 0x07], "/Filter /FlateDecode"),
+            (vec![0x78, 0x9c, 0x01, 10, 0, 245, 255, b'q'], "/Filter /FlateDecode"),
+            (b"not an image".to_vec(), "/Filter /DCTDecode"),
+        ] {
+            let (_, incomplete) = read_content(page_pdf(&data, filter), 4096, 7);
+            assert!(incomplete, "failed {filter} must not look like complete content");
+        }
+    }
+
+    #[test]
+    fn whole_stream_reports_a_smaller_document_decode_limit() {
+        // RunLength repeat packet: 128 decoded bytes, followed by EOD.
+        let data = page_pdf(&[129, b'A', 128], "/Filter /RunLengthDecode");
+        let limits = crate::DecodeLimits::default().with_max_decoded_stream(32);
+        let doc = Pdf::new_with_limits(data, limits).expect("parses");
+        let page = doc.pages().first().expect("one page");
+        let mut content = page.content_reader();
+        let mut out = Vec::new();
+        while content.read_into(&mut out, 7) > 0 {}
+        assert_eq!(out, vec![b'A'; 32]);
+        assert!(content.truncated(), "the smaller document limit cut this stream");
+    }
+
+    #[test]
+    fn a_nonfinal_flate_block_is_not_complete_at_input_eof() {
+        let mut data = stored_zlib(b"q Q");
+        // Stored zlib fixture starts with its two-byte header then the final-block flag.
+        data[2] &= !1;
+        // Drop the checksum so the next block is absent rather than malformed checksum bytes.
+        data.truncate(data.len() - 4);
+        let (out, incomplete) = read_content(page_pdf(&data, "/Filter /FlateDecode"), 4096, 2);
+        assert_eq!(out, b"q Q");
+        assert!(incomplete);
     }
 
     #[test]

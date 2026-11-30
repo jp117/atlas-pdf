@@ -20,19 +20,9 @@ This short example shows you how to load a PDF file and iterate over the content
 pages.
 ```rust
 use hayro_syntax::Pdf;
-use std::path::PathBuf;
-
-// First load the data that constitutes the PDF file.
-let data = std::fs::read(
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../hayro-tests/pdfs/custom/text_with_rise.pdf"),
-)
-.unwrap();
-
-// Then create a new PDF file from it.
-//
-// Here we are just unwrapping in case reading the file failed, but you
-// might instead want to apply proper error handling.
-let pdf = Pdf::new(data).unwrap();
+// A small synthetic document; applications ordinarily read these bytes from a file.
+let data = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 40 20] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF";
+let pdf = Pdf::new(data.to_vec()).unwrap();
 
 // First access all pages, and then iterate over the operators of each page's
 // content stream and print them.
@@ -86,6 +76,8 @@ pub(crate) mod math;
 pub(crate) mod sync;
 
 mod data;
+mod cancel;
+pub use cancel::Cancellation;
 pub(crate) mod filter;
 pub(crate) mod pdf;
 pub(crate) mod trivia;

@@ -112,6 +112,8 @@ pub struct WindowState {
     pub(crate) window_title: String,
     pub(crate) deferred_commands: Vec<(&'static str, Option<DocId>)>,
     pub(crate) bookmark_rename: Option<(Vec<usize>, String)>,
+    /// Rename…'s draft: the dialog is the window's, and so is what it holds.
+    pub(crate) rename_draft: Option<crate::dialogs::rename_ui::RenameDraft>,
     pub(crate) number_draft: crate::NumberDraft,
     pub(crate) word_count_draft: crate::word_count_ui::Draft,
     pub(crate) protect_draft: crate::protect::ProtectDraft,
@@ -193,6 +195,7 @@ impl Default for WindowState {
             window_title: String::new(),
             deferred_commands: Vec::new(),
             bookmark_rename: None,
+            rename_draft: None,
             number_draft: crate::NumberDraft { from: 1, to: 1, style: pdfcraft_engine::LabelStyle::Decimal, prefix: String::new(), start: 1 },
             word_count_draft: Default::default(),
             protect_draft: Default::default(),
@@ -388,6 +391,7 @@ impl PdfCraftApp {
             window_title,
             deferred_commands,
             bookmark_rename,
+            rename_draft,
             number_draft,
             word_count_draft,
             protect_draft,
@@ -462,6 +466,7 @@ impl PdfCraftApp {
         std::mem::swap(&mut self.window_title, window_title);
         std::mem::swap(&mut self.deferred_commands, deferred_commands);
         std::mem::swap(&mut self.bookmark_rename, bookmark_rename);
+        std::mem::swap(&mut self.rename_draft, rename_draft);
         std::mem::swap(&mut self.number_draft, number_draft);
         std::mem::swap(&mut self.word_count_draft, word_count_draft);
         std::mem::swap(&mut self.protect_draft, protect_draft);

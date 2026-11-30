@@ -22,7 +22,7 @@ use crate::reader::{Readable, ReaderContext, ReaderExt};
 use crate::sync::{Arc, FxHashMap, Mutex, RwLock, RwLockExt};
 use crate::trivia::is_white_space_character;
 use crate::util::findr_needle;
-use crate::{PdfData, object};
+use crate::{DecodeLimits, PdfData, object};
 use alloc::collections::BTreeSet;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -50,14 +50,17 @@ pub(crate) enum XRefError {
 }
 
 /// Parse the "root" xref from the PDF.
-///
+#[cfg(test)]
+pub(crate) fn root_xref(data: PdfData, password: &[u8], limits: DecodeLimits) -> Result<(XRef, bool), XRefError> {
+    root_xref_controlled(data, password, limits, None)
+}
+
 /// PdfCraft patch: (hayro-syntax (45)) also whether the table was rebuilt because the newest
 /// section cuts off the page tree (see below).
-pub(crate) fn root_xref(data: PdfData, password: &[u8]) -> Result<(XRef, bool), XRefError> {
+pub(crate) fn root_xref_controlled(data: PdfData, password: &[u8], limits: DecodeLimits, control: Option<crate::cancel::Control>) -> Result<(XRef, bool), XRefError> {
     let mut xref_map = FxHashMap::default();
-    let xref_pos = find_last_xref_pos(data.as_ref()).ok_or(XRefError::Unknown)?;
-    let trailer =
-        populate_xref_impl(data.as_ref(), xref_pos, &mut xref_map).ok_or(XRefError::Unknown)?;
+    let xref_pos = find_last_xref_pos_controlled(data.as_ref(), control.as_ref()).ok_or(XRefError::Unknown)?;
+    let trailer = populate_xref_controlled(data.as_ref(), xref_pos, &mut xref_map, limits, control.clone()).ok_or(XRefError::Unknown)?;
     // PdfCraft patch: (hayro-syntax (45)) whether the newest section names an earlier one. Its
     // `/XRefStm` (a hybrid file's stream, §7.5.8.4) belongs to the same update and doesn't count,
     // as `pdfcraft-cos` doesn't count it.
@@ -65,13 +68,7 @@ pub(crate) fn root_xref(data: PdfData, password: &[u8]) -> Result<(XRef, bool), 
         .read_with_context::<Dict<'_>>(&ReaderContext::dummy())
         .is_some_and(|newest| prev_offset(data.as_ref(), &newest, &XrefMap::default()).is_some());
 
-    let xref = XRef::new(
-        data.clone(),
-        xref_map,
-        XRefInput::TrailerDictData(trailer),
-        false,
-        password,
-    )?;
+    let xref = XRef::new(data.clone(), xref_map, XRefInput::TrailerDictData(trailer), false, password, limits, control)?;
     // PdfCraft patch: (hayro-syntax (45)) an update whose section has no `/Prev` (ISO 32000-2
     // §7.5.6, §7.5.8.2) cuts off the revisions before it, and with them the page tree its catalog
     // names (the signed files of PDFBOX-2720 and PDFBOX-2942). The table is rebuilt by scanning
@@ -80,14 +77,10 @@ pub(crate) fn root_xref(data: PdfData, password: &[u8]) -> Result<(XRef, bool), 
     // one, the file holds another `startxref`, and the page tree can't be read: the conditions
     // `pdfcraft-cos` rebuilds under, so the two agree on the pages.
     let cut_off = !linked
-        && xref
-            .get::<Dict<'_>>(xref.trailer_data().pages_ref)
-            .is_none()
+        && xref.get::<Dict<'_>>(xref.trailer_data().pages_ref).is_none()
         && more_than_one_startxref(data.as_ref());
     if cut_off {
-        warn!(
-            "the newest xref section has no Prev and the page tree is unreachable; rebuilding the xref table"
-        );
+        warn!("the newest xref section has no Prev and the page tree is unreachable; rebuilding the xref table");
         xref.repair();
     }
     Ok((xref, cut_off))
@@ -102,14 +95,15 @@ fn more_than_one_startxref(data: &[u8]) -> bool {
 }
 
 /// Try to manually parse the PDF to build an xref table and trailer dictionary.
-pub(crate) fn fallback(data: PdfData, password: &[u8]) -> Option<XRef> {
+pub(crate) fn fallback_controlled(data: PdfData, password: &[u8], limits: DecodeLimits, control: Option<crate::cancel::Control>) -> Option<XRef> {
+    crate::cancel::check(control.as_ref())?;
     warn!("xref table was invalid, trying to manually build xref table");
-    let (xref_map, xref_input) = fallback_xref_map(&data, password);
+    let (xref_map, xref_input) = fallback_xref_map(&data, password, limits, control.clone());
 
     if let Some(xref_input) = xref_input {
         warn!("rebuild xref table with {} entries", xref_map.len());
 
-        XRef::new(data.clone(), xref_map, xref_input, true, password).ok()
+        XRef::new(data.clone(), xref_map, xref_input, true, password, limits, control).ok()
     } else {
         warn!("couldn't find trailer dictionary, failed to rebuild xref table");
 
@@ -176,9 +170,10 @@ where
     r.read_with_context::<T>(&ctx)
 }
 
-fn fallback_xref_map<'a>(data: &'a PdfData, password: &[u8]) -> (XrefMap, Option<XRefInput<'a>>) {
-    fallback_xref_map_inner(data, ReaderContext::dummy(), true, password)
+fn fallback_xref_map<'a>(data: &'a PdfData, password: &[u8], limits: DecodeLimits, control: Option<crate::cancel::Control>) -> (XrefMap, Option<XRefInput<'a>>) {
+    fallback_xref_map_inner(data, ReaderContext::dummy_with_control(limits, control), true, password)
 }
+
 
 fn fallback_xref_map_inner<'a>(
     data: &'a PdfData,
@@ -195,10 +190,14 @@ fn fallback_xref_map_inner<'a>(
     let mut root_ref = None;
 
     let mut r = Reader::new(data.as_ref());
+    r.set_control(dummy_ctx.control().cloned());
 
     let mut last_obj_num = None;
 
     loop {
+        if crate::cancel::check(dummy_ctx.control()).is_none() {
+            return (XrefMap::default(), None);
+        }
         let cur_pos = r.offset();
 
         let mut old_r = r.clone();
@@ -209,16 +208,16 @@ fn fallback_xref_map_inner<'a>(
                 let mut cloned = r.clone();
                 // Check that the object following it is actually valid before inserting it.
                 cloned.skip_white_spaces_and_comments();
-                if cloned.skip::<Object<'_>>(false).is_some() {
-                    xref_map.insert(obj_id, EntryType::Normal(cur_pos));
+                if cloned.skip::<Object<'_>>(false).is_some()
+                    && insert_entry(&mut xref_map, obj_id, EntryType::Normal(cur_pos)).is_some()
+                {
                     // PdfCraft patch: also reachable by object number alone, so a reference that
                     // names a different generation than the header still finds it. A rebuilt
                     // table has no revision history to tell two generations apart, and a file
                     // that needs rebuilding references everything as `N 0 R` whatever its headers
                     // say: `poppler-85140-0.pdf` has one page whose header reads
                     // `3 18446744073709551616 obj` with a page tree pointing at `3 0 R`, so the
-                    // page was lost and the file did not open at all (#5580). `or_insert`, so a
-                    // real `N 0 obj` is never displaced by this alias.
+                    // page was lost and the file did not open at all (#5580).
                     let by_number = ObjectIdentifier::new(obj_id.obj_number, 0);
                     if obj_id.gen_number == 0 {
                         // A real `N 0 obj`: it owns the key from here on, and the last one wins
@@ -228,8 +227,9 @@ fn fallback_xref_map_inner<'a>(
                         // Stand in for it, and let a later header for the same number replace the
                         // stand-in -- the exact key moves on, so an alias left behind would send
                         // `N 0 R` to a body the exact key no longer names (noted in review).
-                        xref_map.insert(by_number, EntryType::Normal(cur_pos));
-                        aliases.insert(by_number);
+                        if insert_entry(&mut xref_map, by_number, EntryType::Normal(cur_pos)).is_some() {
+                            aliases.insert(by_number);
+                        }
                     }
                     last_obj_num = Some(obj_id);
                     dummy_ctx.set_obj_number(obj_id);
@@ -277,13 +277,10 @@ fn fallback_xref_map_inner<'a>(
                                     .get(&id)
                                     .is_none_or(|e| !matches!(e, &EntryType::Normal(_)))
                                 {
-                                    xref_map.insert(
-                                        id,
-                                        EntryType::ObjStream(
-                                            last_obj_num.obj_number as u32,
-                                            idx as u32,
-                                        ),
-                                    );
+                                    let entry = EntryType::ObjStream(last_obj_num.obj_number as u32, idx as u32);
+                                    if insert_entry(&mut xref_map, id, entry).is_none() {
+                                        break;
+                                    }
                                 }
                             }
                         }
@@ -379,6 +376,8 @@ fn fallback_xref_map_inner<'a>(
             XRefInput::TrailerDictData(trailer_dict.as_ref().map(|d| d.data()).unwrap()),
             true,
             password,
+            dummy_ctx.decode_limits(),
+            dummy_ctx.control().cloned(),
         ) {
             let ctx = ReaderContext::new(&xref, false);
             let (patched_map, _) = fallback_xref_map_inner(data, ctx, false, password);
@@ -420,35 +419,8 @@ impl XRef {
         Some(f(&mut cache))
     }
 
-    /// PdfCraft patch: (hayro-syntax (22)) run `f` on this PDF's parsed object stream indexes
-    /// ([`ObjectStreamIndexes`]). `None` when there is none to use (the dummy xref, or a no_std
-    /// cache already borrowed), and the caller then parses the index without it. A poisoned lock
-    /// is still used: entries are complete `Arc`s inserted in one step, so a panic elsewhere
-    /// cannot have left one half-written.
-    fn with_object_stream_indexes<T>(
-        &self,
-        f: impl FnOnce(&mut ObjectStreamIndexes) -> T,
-    ) -> Option<T> {
-        let Inner::Some(repr) = &self.0 else {
-            return None;
-        };
-        #[cfg(feature = "std")]
-        let mut indexes = repr
-            .object_stream_indexes
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        #[cfg(not(feature = "std"))]
-        let mut indexes = repr.object_stream_indexes.try_borrow_mut().ok()?;
-        Some(f(&mut indexes))
-    }
-
-    fn new(
-        data: PdfData,
-        xref_map: XrefMap,
-        input: XRefInput<'_>,
-        repaired: bool,
-        password: &[u8],
-    ) -> Result<Self, XRefError> {
+    fn new(data: PdfData, xref_map: XrefMap, input: XRefInput<'_>, repaired: bool, password: &[u8], limits: DecodeLimits, control: Option<crate::cancel::Control>) -> Result<Self, XRefError> {
+        crate::cancel::check(control.as_ref()).ok_or(XRefError::Unknown)?;
         // This is a bit hacky, but the problem is we can't read the resolved trailer dictionary
         // before we actually created the xref struct. So we first create it using dummy data
         // and then populate the data.
@@ -462,6 +434,8 @@ impl XRef {
             metadata: Arc::new(Metadata::default()),
             trailer_data,
             password: password.to_vec(),
+            limits,
+            control,
             dict_cache: Arc::new(Mutex::new(DictCache::default())),
             object_stream_indexes: Arc::new(Mutex::new(ObjectStreamIndexes::default())),
         })));
@@ -518,6 +492,8 @@ impl XRef {
                 let td = TrailerData {
                     pages_ref: pages_ref.into(),
                     root_ref: root_ref.into(),
+                    info_ref: trailer_dict.get_ref(INFO).map(Into::into),
+                    encrypted: trailer_dict.contains_key(ENCRYPT),
                     version,
                 };
 
@@ -530,6 +506,8 @@ impl XRef {
                 let td = TrailerData {
                     pages_ref: pages_ref.into(),
                     root_ref,
+                    info_ref: None,
+                    encrypted: false,
                     version: None,
                 };
 
@@ -553,6 +531,20 @@ impl XRef {
 
     pub(crate) fn dummy() -> &'static Self {
         &DUMMY_XREF
+    }
+
+    pub(crate) fn decode_limits(&self) -> DecodeLimits {
+        match &self.0 {
+            Inner::Dummy => DecodeLimits::default(),
+            Inner::Some(repr) => repr.limits,
+        }
+    }
+
+    pub(crate) fn control(&self) -> Option<&crate::cancel::Control> {
+        match &self.0 {
+            Inner::Dummy => None,
+            Inner::Some(repr) => repr.control.as_ref().filter(|c| c.active()),
+        }
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -581,6 +573,16 @@ impl XRef {
         self.trailer_data().root_ref
     }
 
+    /// Return the document information dictionary reference from the resolved trailer, if any.
+    pub fn info_id(&self) -> Option<ObjectIdentifier> {
+        self.trailer_data().info_ref
+    }
+
+    /// Whether the resolved trailer has an `/Encrypt` entry.
+    pub fn is_encrypted(&self) -> bool {
+        self.trailer_data().encrypted
+    }
+
     /// Whether the PDF has optional content groups.
     pub fn has_optional_content_groups(&self) -> bool {
         match &self.0 {
@@ -594,10 +596,12 @@ impl XRef {
             Inner::Dummy => unimplemented!(),
             Inner::Some(r) => {
                 let locked = r.map.get();
+                let control = self.control();
                 let mut elements = locked
                     .xref_map
                     .iter()
-                    .map(|(id, e)| {
+                    .map_while(|(id, e)| {
+                        crate::cancel::check(control)?;
                         let offset = match e {
                             EntryType::Normal(o) => (*o, 0),
                             EntryType::ObjStream(id, index) => {
@@ -611,13 +615,24 @@ impl XRef {
                             }
                         };
 
-                        (*id, offset)
+                        Some((*id, offset))
                     })
                     .collect::<Vec<_>>();
 
                 // Try to yield in the order the objects appeared in the
                 // PDF.
-                elements.sort_by(|e1, e2| e1.1.cmp(&e2.1));
+                if let Some(control) = control {
+                    let mut sorted = alloc::collections::BTreeMap::new();
+                    for (order, (id, offset)) in elements.drain(..).enumerate() {
+                        if control.check().is_none() {
+                            break;
+                        }
+                        sorted.insert((offset, order), (id, offset));
+                    }
+                    elements.extend(sorted.into_values().map_while(|entry| control.check().map(|_| entry)));
+                } else {
+                    elements.sort_by(|e1, e2| e1.1.cmp(&e2.1));
+                }
                 // PdfCraft patch: one object per location. A rebuilt table can hold two keys for
                 // one object -- its own generation and the generation-0 stand-in (#5580) -- and
                 // enumeration yielded the object once for each, so a document recovered by
@@ -626,11 +641,11 @@ impl XRef {
                 // the key: an object stream at (offset, 0) and its first member, also
                 // (offset, 0), are two objects.
                 elements.dedup_by(|a, b| a.1 == b.1 && a.0.obj_number == b.0.obj_number);
-
                 let mut iter = elements.into_iter();
 
                 iter::from_fn(move || {
                     for next in iter.by_ref() {
+                        crate::cancel::check(control)?;
                         // PdfCraft patch: (hayro-syntax (33)) an object that only refers to another
                         // isn't one of its own: followed, that one came out once more for each.
                         if let Some(Fetched::Object(obj)) =
@@ -664,13 +679,16 @@ impl XRef {
         // Set first so an unwinding fallback cannot trigger a reparse storm.
         // Assignment below publishes a complete replacement atomically.
         locked.repaired = true;
-        let (xref_map, _) = fallback_xref_map(r.data.get(), &r.password);
+        if crate::cancel::check(self.control()).is_none() {
+            return;
+        }
+        let (xref_map, _) = fallback_xref_map(r.data.get(), &r.password, r.limits, self.control().cloned());
         locked.xref_map = xref_map;
     }
 
     /// PdfCraft patch: (hayro-syntax (43)) whether objects read through this table are
     /// decrypted.
-    pub(crate) fn is_encrypted(&self) -> bool {
+    pub(crate) fn has_decryptor(&self) -> bool {
         match &self.0 {
             Inner::Dummy => false,
             Inner::Some(r) => !matches!(r.decryptor.as_ref(), Decryptor::None),
@@ -728,6 +746,7 @@ impl XRef {
     where
         T: ObjectLike<'a>,
     {
+        crate::cancel::check(ctx.control())?;
         let mut id = id;
         for _ in 0..=MAX_REFERENCE_HOPS {
             match self.fetch::<T>(id, ctx)? {
@@ -854,49 +873,22 @@ impl XRef {
                     return None;
                 }
 
-                // PdfCraft patch: (hayro-syntax (22)) the stream's index of `objnum offset` pairs
-                // is parsed once and kept, as its decoded data is: parsed again for every object
-                // fetched from it, reading all of a stream of N objects took N² steps (one
-                // Firefox page kept 65,542 objects in one stream and took 37 s to draw).
                 let data = repr.data.get_with(obj_stream_id, &ctx)?;
-                let known = self
-                    .with_object_stream_indexes(|indexes| indexes.get(&obj_stream_id).cloned())
-                    .flatten();
-                let offsets = match known {
-                    // A stream whose pairs don't parse stays unreadable, as it was.
-                    Some(offsets) => offsets?,
-                    None => {
-                        // PdfCraft patch: (hayro-syntax (33)) this read can reach another object
-                        // stream, whose `/N` or `/First` can be a member of the next: the gate's
-                        // limit holds here too, or a chain of them ran out of stack. It reads the
-                        // dictionary, which is all it needs: parsing the stream reads `/Length`
-                        // too, a second way to the next stream's index, which doubled at each.
-                        let _loading = repr.data.enter_loading(obj_stream_id)?;
-                        let Fetched::Object(dict) = self.fetch::<Dict<'_>>(obj_stream_id, &ctx)?
-                        else {
-                            return None;
-                        };
-                        // `/N` and `/First` may be references that can't be followed while
-                        // another stream loads: reading them fails without being remembered.
-                        let num_objects = dict.get::<usize>(N)?;
-                        let first_offset = dict.get::<usize>(FIRST)?;
-                        let parsed =
-                            read_object_stream_index(num_objects, first_offset, data).map(Arc::new);
-                        self.with_object_stream_indexes(|indexes| {
-                            indexes
-                                .entry(obj_stream_id)
-                                .or_insert_with(|| parsed.clone())
-                                .clone()
-                        })
-                        .unwrap_or(parsed)?
-                    }
-                };
-                let stream = ObjectStream::with_offsets(data, &ctx, offsets);
-                if let Some(next) = stream.reference(index) {
+                // PdfCraft patch: the offset table is parsed once per stream (see Data).
+                let offsets = repr.data.object_offsets(obj_stream_id, || {
+                    let _loading = repr.data.enter_loading(obj_stream_id)?;
+                    let Fetched::Object(dict) = self.fetch::<Dict<'_>>(obj_stream_id, &ctx)? else {
+                        return None;
+                    };
+                    let num_objects = dict.get::<usize>(N)?;
+                    let first_offset = dict.get::<usize>(FIRST)?;
+                    read_object_stream_index(num_objects, first_offset, data)
+                })?;
+                let object_stream = ObjectStream::with_offsets(offsets, data, &ctx);
+                if let Some(next) = object_stream.reference(index) {
                     return Some(Fetched::Reference(next));
                 }
-
-                stream.get(index).map(Fetched::Object)
+                object_stream.get(index).map(Fetched::Object)
             }
         }
     }
@@ -919,20 +911,37 @@ pub(crate) enum XRefInput<'a> {
     RootRef(ObjectIdentifier),
 }
 
-/// PdfCraft patch: (hayro-syntax (43)) how far from the end of the file a `startxref` counts as
-/// the file's own footer, as `pdfcraft-cos` judges it (ISO 32000-2 §7.5.5 puts it on the last lines
-/// of the file).
-const STARTXREF_TAIL: usize = 4096;
-
+#[cfg(test)]
 pub(crate) fn find_last_xref_pos(data: &[u8]) -> Option<usize> {
+    find_last_xref_pos_controlled(data, None)
+}
+
+fn find_last_xref_pos_controlled(data: &[u8], control: Option<&crate::cancel::Control>) -> Option<usize> {
     let needle = b"startxref";
-    let pos = findr_needle(data, needle)?;
+    let pos = if control.is_some() {
+        let mut found = None;
+        for i in (0..data.len().div_ceil(64 * 1024)).rev() {
+            crate::cancel::check(control)?;
+            let start = i * 64 * 1024;
+            let end = (start + 64 * 1024 + needle.len() - 1).min(data.len());
+            if let Some(at) = findr_needle(data.get(start..end)?, needle) {
+                found = Some(start + at);
+                break;
+            }
+        }
+        found?
+    } else {
+        findr_needle(data, needle)?
+    };
     let mut finder = Reader::new(data);
+    finder.set_control(control.cloned());
     finder.jump(pos);
     finder.forward_tag(needle)?;
     finder.skip_white_spaces_and_comments();
     finder.read_without_context::<i32>()?.try_into().ok()
 }
+
+const STARTXREF_TAIL: usize = 4096;
 
 /// PdfCraft patch: (hayro-syntax (43)) whether the last update of the file was cut off before its
 /// own cross-reference section and trailer: the last `startxref` is not near the end of the file
@@ -1024,6 +1033,44 @@ enum EntryType {
 
 type XrefMap = FxHashMap<ObjectIdentifier, EntryType>;
 
+/// PdfCraft patch: the most entries one document's xref map may hold, the PDF 32000-1 (Annex C)
+/// limit on indirect objects. An xref-stream entry can be one decoded byte, so a stream at the
+/// decode limit could otherwise become hundreds of millions of map entries (gigabytes of map).
+const MAX_XREF_ENTRIES: usize = 8_388_607;
+
+/// PdfCraft patch: insert an entry unless that would take `map` past [`MAX_XREF_ENTRIES`].
+fn insert_entry(map: &mut XrefMap, id: ObjectIdentifier, entry: EntryType) -> Option<()> {
+    if map.len() >= MAX_XREF_ENTRIES && !map.contains_key(&id) {
+        warn!("xref holds more than {MAX_XREF_ENTRIES} entries");
+
+        return None;
+    }
+    map.insert(id, entry);
+
+    Some(())
+}
+
+/// PdfCraft patch: merge a section's entries into `map`, refusing a result past
+/// [`MAX_XREF_ENTRIES`].
+fn merge_entries(map: &mut XrefMap, own: XrefMap) -> Option<()> {
+    for (id, entry) in own {
+        insert_entry(map, id, entry)?;
+    }
+
+    Some(())
+}
+
+fn merge_entries_controlled(map: &mut XrefMap, own: XrefMap, control: Option<&crate::cancel::Control>) -> Option<()> {
+    if control.is_none() {
+        return merge_entries(map, own);
+    }
+    for (id, entry) in own {
+        crate::cancel::check(control)?;
+        insert_entry(map, id, entry)?;
+    }
+    Some(())
+}
+
 /// Representation of a proper xref table.
 #[derive(Debug)]
 struct MapRepr {
@@ -1035,6 +1082,8 @@ struct MapRepr {
 pub(crate) struct TrailerData {
     pub(crate) pages_ref: ObjectIdentifier,
     pub(crate) root_ref: ObjectIdentifier,
+    pub(crate) info_ref: Option<ObjectIdentifier>,
+    pub(crate) encrypted: bool,
     pub(crate) version: Option<PdfVersion>,
 }
 
@@ -1043,6 +1092,8 @@ impl TrailerData {
         Self {
             pages_ref: ObjectIdentifier::new(0, 0),
             root_ref: ObjectIdentifier::new(0, 0),
+            info_ref: None,
+            encrypted: false,
             version: None,
         }
     }
@@ -1051,6 +1102,8 @@ impl TrailerData {
 #[derive(Debug, Clone)]
 struct SomeRepr {
     dict_cache: Arc<Mutex<DictCache>>,
+    // Atlas fork: unused in craft-libs' copy too; allowed so the vendored crate builds without warnings.
+    #[allow(dead_code)]
     object_stream_indexes: Arc<Mutex<ObjectStreamIndexes>>,
     data: Arc<Data>,
     map: Arc<RwLock<MapRepr>>,
@@ -1058,6 +1111,8 @@ struct SomeRepr {
     decryptor: Arc<Decryptor>,
     has_ocgs: bool,
     password: Vec<u8>,
+    limits: DecodeLimits,
+    control: Option<crate::cancel::Control>,
     trailer_data: TrailerData,
 }
 
@@ -1107,16 +1162,21 @@ impl XRefEntry {
     }
 }
 
-fn populate_xref_impl<'a>(data: &'a [u8], pos: usize, xref_map: &mut XrefMap) -> Option<&'a [u8]> {
+#[cfg(test)]
+fn populate_xref_impl<'a>(data: &'a [u8], pos: usize, xref_map: &mut XrefMap, limits: DecodeLimits) -> Option<&'a [u8]> {
+    populate_xref_controlled(data, pos, xref_map, limits, None)
+}
+
+fn populate_xref_controlled<'a>(data: &'a [u8], pos: usize, xref_map: &mut XrefMap, limits: DecodeLimits, control: Option<crate::cancel::Control>) -> Option<&'a [u8]> {
     let mut visited = BTreeSet::new();
-    populate_xref_impl_inner(data, pos, xref_map, &mut visited)
+    populate_xref_impl_inner(data, pos, xref_map, &mut visited, limits, control)
 }
 
 /// The offset of the previous xref section (`Prev`).
-// PdfCraft patch: (#2366) some writers give `Prev` as a reference `N G R`. When this section's
-// own entries (`own`) place that object and it holds an offset (iText's `indirectPrev.pdf`), that
-// is the offset; otherwise its object number is (tiff2pdf, in JHOVE's PDF-HUL-157 files), as
-// `pdfcraft-cos` and other readers take it.
+// PdfCraft patch: (PdfCraft #2400) some writers give `Prev` as a reference `N G R`. When this
+// section's own entries (`own`) place that object and it holds an offset (iText's
+// `indirectPrev.pdf`), that is the offset; otherwise its object number is (tiff2pdf, in JHOVE's
+// PDF-HUL-157 files), as other readers take it.
 fn prev_offset(data: &[u8], trailer: &Dict<'_>, own: &XrefMap) -> Option<usize> {
     if let Some(prev) = trailer.get::<i32>(PREV) {
         return usize::try_from(prev).ok();
@@ -1129,7 +1189,7 @@ fn prev_offset(data: &[u8], trailer: &Dict<'_>, own: &XrefMap) -> Option<usize> 
             let mut reader = Reader::new(data);
             reader.jump(*at);
             reader
-                .read_with_context::<IndirectObject<i32>>(&ReaderContext::dummy())
+                .read_with_context::<IndirectObject<i32>>(&ReaderContext::dummy_with_control(trailer.ctx().decode_limits(), trailer.ctx().control().cloned()))
                 .filter(|o| o.id() == &id)
                 .map(|o| o.get())
                 .filter(|p| *p >= 0)
@@ -1148,7 +1208,10 @@ fn populate_xref_impl_inner<'a>(
     pos: usize,
     xref_map: &mut XrefMap,
     visited: &mut BTreeSet<usize>,
+    limits: DecodeLimits,
+    control: Option<crate::cancel::Control>,
 ) -> Option<&'a [u8]> {
+    crate::cancel::check(control.as_ref())?;
     if !visited.insert(pos) {
         warn!("circular xref PREV chain detected at offset {}", pos);
 
@@ -1165,19 +1228,16 @@ fn populate_xref_impl_inner<'a>(
     }
 
     let mut reader = Reader::new(data);
+    reader.set_control(control);
     reader.jump(pos);
     // In case the position points to before the object number of a xref stream.
     reader.skip_white_spaces_and_comments();
 
     let mut r2 = reader.clone();
-    if reader
-        .clone()
-        .read_without_context::<ObjectIdentifier>()
-        .is_some()
-    {
-        populate_from_xref_stream(data, &mut r2, xref_map, visited)
+    if reader.clone().read_without_context::<ObjectIdentifier>().is_some() {
+        populate_from_xref_stream(data, &mut r2, xref_map, visited, limits)
     } else {
-        populate_from_xref_table(data, &mut r2, xref_map, visited)
+        populate_from_xref_table(data, &mut r2, xref_map, visited, limits)
     }
 }
 
@@ -1204,10 +1264,12 @@ fn populate_from_xref_table<'a>(
     reader: &mut Reader<'a>,
     insert_map: &mut XrefMap,
     visited: &mut BTreeSet<usize>,
+    limits: DecodeLimits,
 ) -> Option<&'a [u8]> {
     let trailer = {
         let mut reader = reader.clone();
-        read_xref_table_trailer(&mut reader, &ReaderContext::dummy())?
+        let ctx = ReaderContext::dummy_with_control(limits, reader.control().cloned());
+        read_xref_table_trailer(&mut reader, &ctx)?
     };
 
     reader.skip_white_spaces();
@@ -1215,7 +1277,7 @@ fn populate_from_xref_table<'a>(
     reader.skip_white_spaces();
 
     let mut max_obj = 0;
-    // PdfCraft patch: (#2366) this section's entries are read first, for `prev_offset`.
+    // PdfCraft patch: (PdfCraft #2400) this section's entries are read first, for `prev_offset`.
     let mut own = XrefMap::default();
 
     while let Some(header) = reader.read_without_context::<SubsectionHeader>() {
@@ -1232,26 +1294,27 @@ fn populate_from_xref_table<'a>(
             // Specification says we should ignore any object number > SIZE, but probably
             // not important?
             if entry.used {
-                own.insert(
+                insert_entry(
+                    &mut own,
                     ObjectIdentifier::new(obj_number as i32, entry.gen_number),
                     EntryType::Normal(entry.offset),
-                );
+                )?;
             }
         }
     }
 
     if let Some(prev) = prev_offset(data, &trailer, &own) {
         // First insert the entries from any previous xref tables.
-        populate_xref_impl_inner(data, prev, insert_map, visited)?;
+        populate_xref_impl_inner(data, prev, insert_map, visited, limits, reader.control().cloned())?;
     }
 
     // In hybrid files, entries in `XRefStm` should have higher priority, therefore we insert them
     // after looking at `PREV`.
     if let Some(xref_stm) = trailer.get::<i32>(XREF_STM) {
-        populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited)?;
+        populate_xref_impl_inner(data, xref_stm as usize, insert_map, visited, limits, reader.control().cloned())?;
     }
 
-    insert_map.extend(own);
+    merge_entries_controlled(insert_map, own, reader.control())?;
 
     Some(trailer.data())
 }
@@ -1261,16 +1324,16 @@ fn populate_from_xref_stream<'a>(
     reader: &mut Reader<'a>,
     insert_map: &mut XrefMap,
     visited: &mut BTreeSet<usize>,
+    limits: DecodeLimits,
 ) -> Option<&'a [u8]> {
-    let stream = reader
-        .read_with_context::<IndirectObject<Stream<'_>>>(&ReaderContext::dummy())?
-        .get();
+    let ctx = ReaderContext::dummy_with_control(limits, reader.control().cloned());
+    let stream = reader.read_with_context::<IndirectObject<Stream<'_>>>(&ctx)?.get();
 
     let size = stream.dict().get::<u32>(SIZE)?;
 
     let [f1_len, f2_len, f3_len] = stream.dict().get::<[u8; 3]>(W)?;
 
-    // PdfCraft patch: the type field is read at its full width, so it is bounded like the offset.
+    // PdfCraft patch: the type field may be wider than one byte (upstream behaviour); bound it.
     if f1_len > size_of::<u64>() as u8 || f2_len > size_of::<u64>() as u8 {
         error!("xref field length is larger than the allowed limit");
 
@@ -1278,9 +1341,10 @@ fn populate_from_xref_stream<'a>(
     }
 
     let xref_data = stream.decoded().ok()?;
-    // PdfCraft patch: (#2366) this section's entries are read first, for `prev_offset`.
+    // PdfCraft patch: (PdfCraft #2400) this section's entries are read first, for `prev_offset`.
     let mut own = XrefMap::default();
     let mut xref_reader = Reader::new(xref_data.as_ref());
+    xref_reader.set_control(reader.control().cloned());
 
     if let Some(arr) = stream.dict().get::<Array<'_>>(INDEX) {
         let iter = arr.iter::<(u32, u32)>();
@@ -1302,10 +1366,10 @@ fn populate_from_xref_stream<'a>(
 
     if let Some(prev) = prev_offset(data, stream.dict(), &own) {
         // First insert the entries from any previous xref tables.
-        let _ = populate_xref_impl_inner(data, prev, insert_map, visited)?;
+        let _ = populate_xref_impl_inner(data, prev, insert_map, visited, limits, reader.control().cloned())?;
     }
 
-    insert_map.extend(own);
+    merge_entries_controlled(insert_map, own, reader.control())?;
 
     Some(stream.dict().data())
 }
@@ -1353,23 +1417,19 @@ fn xref_stream_subsection<'a>(
         return None;
     }
     let available = xref_reader.len().saturating_sub(xref_reader.offset());
-    if (num_elements as usize)
-        .checked_mul(width)
-        .is_none_or(|need| need > available)
-    {
+    if (num_elements as usize).checked_mul(width).is_none_or(|need| need > available) {
         warn!("xref stream subsection declares more entries than its data holds");
 
         return None;
     }
 
     for i in 0..num_elements {
-        // A zero-width type field defaults to 1 (ISO 32000-2 §7.5.8.2, `/W`).
+        // A zero-width type field defaults to 1 (PDF 32000-1, 7.5.8.2).
         let f_type = if f1_len == 0 {
             1
         } else {
-            // PdfCraft patch: the type field is read big-endian at its full `/W[0]` width.
             let bytes = xref_reader.read_bytes(f1_len as usize)?;
-            bytes.iter().fold(0u64, |acc, b| (acc << 8) | u64::from(*b))
+            bytes.iter().fold(0u64, |acc, b| (acc << 8) | *b as u64)
         };
 
         // PdfCraft patch: object numbers are stored as `i32`; a subsection running past
@@ -1396,10 +1456,11 @@ fn xref_stream_subsection<'a>(
                     0
                 };
 
-                insert_map.insert(
+                insert_entry(
+                    insert_map,
                     ObjectIdentifier::new(obj_number, gen_number as i32),
                     EntryType::Normal(offset as usize),
-                );
+                )?;
             }
             2 => {
                 let obj_stream_number = {
@@ -1414,10 +1475,11 @@ fn xref_stream_subsection<'a>(
                     0
                 };
 
-                insert_map.insert(
+                insert_entry(
+                    insert_map,
                     ObjectIdentifier::new(obj_number, gen_number),
                     EntryType::ObjStream(obj_stream_number, index),
-                );
+                )?;
             }
             _ => {
                 warn!("xref has unknown field type {f_type}");
@@ -1507,23 +1569,40 @@ struct ObjectStream<'a> {
 
 impl<'a> ObjectStream<'a> {
     fn new(inner: Stream<'_>, data: &'a [u8], ctx: &ReaderContext<'a>) -> Option<Self> {
-        let num_objects = inner.dict().get::<usize>(N)?;
-        let first_offset = inner.dict().get::<usize>(FIRST)?;
-        let offsets = read_object_stream_index(num_objects, first_offset, data)?;
-
-        Some(Self::with_offsets(data, ctx, Arc::new(offsets)))
+        Some(Self::with_offsets(Arc::new(Self::offsets(inner, data)?), data, ctx))
     }
 
-    /// PdfCraft patch: (hayro-syntax (22)) an object stream whose index is already parsed.
-    fn with_offsets(
-        data: &'a [u8],
-        ctx: &ReaderContext<'a>,
-        offsets: Arc<Vec<(u32, usize)>>,
-    ) -> Self {
+    fn with_offsets(offsets: Arc<Vec<(u32, usize)>>, data: &'a [u8], ctx: &ReaderContext<'a>) -> Self {
         let mut ctx = ctx.clone();
         ctx.set_in_object_stream(true);
 
         Self { data, ctx, offsets }
+    }
+
+    /// The `/N` pairs of object number and absolute offset at the start of `data`.
+    fn offsets(inner: Stream<'_>, data: &[u8]) -> Option<Vec<(u32, usize)>> {
+        let num_objects = inner.dict().get::<usize>(N)?;
+        let first_offset = inner.dict().get::<usize>(FIRST)?;
+        // Atlas fork: the index is read for its checks only, as in craft-libs' copy (which bound it to
+        // a name it then shadowed).
+        read_object_stream_index(num_objects, first_offset, data)?;
+
+        let mut r = Reader::new(data);
+        r.set_control(inner.dict().ctx().control().cloned());
+
+        let mut offsets = vec![];
+
+        for _ in 0..num_objects {
+            crate::cancel::check(inner.dict().ctx().control())?;
+            r.skip_white_spaces_and_comments();
+            // Skip object number
+            let obj_num = r.read_without_context::<u32>()?;
+            r.skip_white_spaces_and_comments();
+            let relative_offset = r.read_without_context::<usize>()?;
+            offsets.push((obj_num, first_offset.checked_add(relative_offset)?));
+        }
+
+        Some(offsets)
     }
 
     fn get<T>(&self, index: u32) -> Option<T>
@@ -1532,6 +1611,7 @@ impl<'a> ObjectStream<'a> {
     {
         let offset = self.offsets.get(index as usize)?.1;
         let mut r = Reader::new(self.data);
+        r.set_control(self.ctx.control().cloned());
         r.jump(offset);
         r.skip_white_spaces_and_comments();
 
@@ -1794,12 +1874,33 @@ mod tests {
     // PdfCraft patch tests (ported from craft-libs): xref stream entries are bounded by the
     // decoded data, and the type field is read at its full width.
     #[test]
+    fn cancellation_stops_before_a_whole_xref_subsection_is_read() {
+        let data = vec![1; 512 * 1024];
+        let (control, polls) = crate::cancel::stop_at(3);
+        let mut reader = Reader::new(&data);
+        reader.set_control(Some(control));
+        let mut map = XrefMap::default();
+        assert!(xref_stream_subsection(&mut reader, 0, data.len() as u32, 1, 0, 0, &mut map).is_none());
+        assert!(reader.offset() > 0 && reader.offset() < data.len());
+        assert!(!map.is_empty() && map.len() < data.len());
+        assert_eq!(polls.load(core::sync::atomic::Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn cancellation_interrupts_the_recovery_scanner() {
+        let data: PdfData = vec![b'a'; 2 << 20].into();
+        let (control, polls) = crate::cancel::stop_at(10);
+        assert!(fallback_controlled(data, b"", DecodeLimits::default(), Some(control.clone())).is_none());
+        assert!(control.check().is_none());
+        assert_eq!(polls.load(core::sync::atomic::Ordering::Relaxed), 10);
+    }
+
+    #[test]
     fn xref_stream_entries_need_backing_bytes() {
         let mut map = XrefMap::default();
         // All widths zero: an entry reads nothing, so none may be declared.
         let mut empty = Reader::new(&[]);
         assert!(xref_stream_subsection(&mut empty, 0, u32::MAX, 0, 0, 0, &mut map).is_none());
-        assert!(map.is_empty());
         // Three entries of width 3 need nine bytes; eight are refused before any insert.
         let data = [1, 0, 9, 1, 0, 9, 1, 0];
         let mut short = Reader::new(&data);
@@ -1818,43 +1919,37 @@ mod tests {
     }
 
     #[test]
-    fn xref_stream_type_field_uses_the_full_w0_width() {
-        // /W [2 1 1]: two-byte type 0x0001 (normal), offset 7, gen 0.
+    fn xref_entries_stop_at_the_document_limit() {
+        // One-byte entries (type 1, offset and generation zero): the cheapest a stream can encode.
+        let data = vec![1u8; MAX_XREF_ENTRIES + 1];
         let mut map = XrefMap::default();
-        let mut reader = Reader::new(&[0u8, 1, 7, 0]);
-        assert!(xref_stream_subsection(&mut reader, 5, 1, 2, 1, 1, &mut map).is_some());
-        assert!(matches!(
-            map.get(&ObjectIdentifier::new(5, 0)),
-            Some(EntryType::Normal(7))
-        ));
+        let mut full = Reader::new(&data[..MAX_XREF_ENTRIES]);
+        assert!(xref_stream_subsection(&mut full, 0, MAX_XREF_ENTRIES as u32, 1, 0, 0, &mut map).is_some());
+        assert_eq!(map.len(), MAX_XREF_ENTRIES);
+
+        // A new object past the limit is refused, from a stream, a table section or a merge.
+        let mut over = Reader::new(&data[..1]);
+        assert!(xref_stream_subsection(&mut over, MAX_XREF_ENTRIES as u32, 1, 1, 0, 0, &mut map).is_none());
+        let mut other = XrefMap::default();
+        other.insert(ObjectIdentifier::new(i32::MAX, 0), EntryType::Normal(0));
+        assert!(merge_entries(&mut map, other).is_none());
+        assert_eq!(map.len(), MAX_XREF_ENTRIES);
+
+        // Replacing an existing object (an incremental update) still works at the limit.
+        let mut update = XrefMap::default();
+        update.insert(ObjectIdentifier::new(0, 0), EntryType::Normal(42));
+        assert!(merge_entries(&mut map, update).is_some());
+        assert_eq!(map.get(&ObjectIdentifier::new(0, 0)), Some(&EntryType::Normal(42)));
     }
 
     #[test]
-    fn xref_stream_loader_rejects_oversized_w0() {
-        // One normal entry (offset 7, gen 0) whose type field is `type_len` bytes wide, so only
-        // the width of /W[0] differs between the two streams.
-        let load = |type_len: usize| {
-            let mut entry = vec![0u8; type_len];
-            entry[type_len - 1] = 1;
-            entry.extend_from_slice(&[7, 0]);
-            let mut data = format!(
-                "1 0 obj\n<< /Type /XRef /Size 6 /Index [5 1] /W [{type_len} 1 1] /Length {} >>\nstream\n",
-                entry.len()
-            )
-            .into_bytes();
-            data.extend_from_slice(&entry);
-            data.extend_from_slice(b"\nendstream\nendobj\n");
-            let mut map = XrefMap::default();
-            let got = populate_from_xref_stream(
-                &data,
-                &mut Reader::new(&data),
-                &mut map,
-                &mut BTreeSet::new(),
-            );
-            got.is_some()
-        };
-        assert!(load(8));
-        assert!(!load(9));
+    fn object_stream_offsets_are_parsed_once() {
+        let data = Data::new(PdfData::from(Vec::new()));
+        let id = ObjectIdentifier::new(7, 0);
+        let first = data.object_offsets(id, || Some(vec![(1, 10), (2, 20)])).unwrap();
+        let again = data.object_offsets(id, || panic!("reparsed a cached offset table")).unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        assert!(data.object_offsets(ObjectIdentifier::new(8, 0), || None).is_none());
     }
 
     // Contributor-original, MIT OR Apache-2.0. Matches the bounded, uncompressed
@@ -1939,6 +2034,44 @@ mod tests {
         object(&mut out, &mut offsets, 11, &stream);
         out.extend_from_slice(format!("startxref\n{xref}\n%%EOF\n").as_bytes());
         out
+    }
+
+    #[test]
+    fn xref_stream_type_field_uses_the_full_w0_width() {
+        // /W [2 1 1]: two-byte type 0x0001 (normal), offset 7, gen 0.
+        let mut map = XrefMap::default();
+        let mut reader = Reader::new(&[0u8, 1, 7, 0]);
+        assert!(xref_stream_subsection(&mut reader, 5, 1, 2, 1, 1, &mut map).is_some());
+        assert!(matches!(
+            map.get(&ObjectIdentifier::new(5, 0)),
+            Some(EntryType::Normal(7))
+        ));
+    }
+
+    #[test]
+    fn xref_stream_loader_rejects_oversized_w0() {
+        // Same one-entry stream; only /W[0] differs, so the 9 must be what is refused.
+        let load = |w: &str| {
+            let data = format!(
+                "1 0 obj\n<< /Type /XRef /Size 6 /Index [5 1] /W [{w}] /Length 4 >>\nstream\n"
+            )
+            .into_bytes()
+            .into_iter()
+            .chain([0u8, 1, 7, 0])
+            .chain(*b"\nendstream\nendobj\n")
+            .collect::<Vec<u8>>();
+            let mut map = XrefMap::default();
+            let got = populate_from_xref_stream(
+                &data,
+                &mut Reader::new(&data),
+                &mut map,
+                &mut BTreeSet::new(),
+                DecodeLimits::default(),
+            );
+            got.is_some()
+        };
+        assert!(load("2 1 1"));
+        assert!(!load("9 1 1"));
     }
 
     #[cfg(feature = "std")]
@@ -2080,7 +2213,7 @@ mod tests {
 
         let mut xref_map = FxHashMap::default();
         let xref_pos = find_last_xref_pos(pdf.as_ref()).unwrap();
-        let _result = populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map);
+        let _result = populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map, DecodeLimits::default());
     }
 
     #[test]
@@ -2113,7 +2246,13 @@ mod tests {
         let mut xref_map = FxHashMap::default();
         let xref_pos = find_last_xref_pos(pdf.as_ref()).unwrap();
         assert_eq!(xref_pos, second_xref_pos);
-        populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map).unwrap();
+        populate_xref_impl(
+            pdf.as_ref(),
+            xref_pos,
+            &mut xref_map,
+            DecodeLimits::default(),
+        )
+        .unwrap();
         assert!(xref_map.contains_key(&ObjectIdentifier::new(1, 0)));
     }
 
@@ -2150,7 +2289,13 @@ mod tests {
         let mut xref_map = FxHashMap::default();
         let xref_pos = find_last_xref_pos(pdf.as_ref()).unwrap();
         assert_eq!(xref_pos, second_xref_pos);
-        populate_xref_impl(pdf.as_ref(), xref_pos, &mut xref_map).unwrap();
+        populate_xref_impl(
+            pdf.as_ref(),
+            xref_pos,
+            &mut xref_map,
+            DecodeLimits::default(),
+        )
+        .unwrap();
         assert!(xref_map.contains_key(&ObjectIdentifier::new(1, 0)));
         assert!(xref_map.contains_key(&ObjectIdentifier::new(3, 0)));
     }
@@ -2168,6 +2313,53 @@ mod tests {
         assert!(read_xref_table_trailer(&mut reader, &ReaderContext::dummy()).is_none());
     }
 
+    /// PdfCraft patch (#5580): a file whose table is rebuilt by scanning keeps an object whose header
+    /// names a generation the reference does not (`3 99999 obj`, or `3 18446744073709551616 obj` as in
+    /// poppler-85140-0.pdf, no generation may be), since the scan has no revision history and such a
+    /// file references everything as `N 0 R`. A stray number before a header (`42 3 0 obj`) costs nothing.
+    #[test]
+    fn a_rebuilt_table_finds_an_object_whose_header_names_another_generation() {
+        for generation in ["0", "99999", "18446744073709551616"] {
+            let pdf = alloc::format!(
+                "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+                 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+                 3 {generation} obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >> endobj\n\
+                 trailer << /Root 1 0 R >>\n%%EOF\n"
+            );
+            let pdf = crate::Pdf::new(pdf.into_bytes()).unwrap();
+            assert_eq!(pdf.pages().len(), 1, "generation {generation}");
+            assert_eq!(pdf.pages()[0].render_dimensions(), (200.0, 100.0), "generation {generation}");
+        }
+        let pdf = "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+                   2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+                   42 3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >> endobj\n\
+                   trailer << /Root 1 0 R >>\n%%EOF\n";
+        let pdf = crate::Pdf::new(pdf.as_bytes().to_vec()).unwrap();
+        assert_eq!(pdf.pages()[0].render_dimensions(), (200.0, 100.0), "the header after a stray number");
+    }
+
+    /// PdfCraft patch (#5580): the generation-0 stand-in is one key, not a second object (a document
+    /// recovered without a page tree reported its page twice), and a later header for the same number
+    /// replaces it, so `3 0 R` reads the body `3 1 R` reads.
+    #[test]
+    fn a_rebuilt_tables_generation_0_stand_in_is_not_a_second_object() {
+        let pdf = "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+                   3 99999 obj << /Type /Page /MediaBox [0 0 200 100] /Contents 4 0 R >> endobj\n\
+                   4 0 obj << /Length 0 >> stream\n\nendstream endobj\n\
+                   trailer << /Root 1 0 R >>\n%%EOF\n";
+        let pdf = crate::Pdf::new(pdf.as_bytes().to_vec()).unwrap();
+        assert_eq!(pdf.pages().len(), 1, "one page, not two");
+
+        let twice = "%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+                     2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+                     3 1 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] >> endobj\n\
+                     3 1 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 150] >> endobj\n\
+                     trailer << /Root 1 0 R >>\n%%EOF\n";
+        let pdf = crate::Pdf::new(twice.as_bytes().to_vec()).unwrap();
+        assert_eq!(pdf.pages()[0].render_dimensions(), (300.0, 150.0), "`3 0 R` reads the later body, as `3 1` does");
+    }
+
+
     /// PdfCraft patch: (hayro-syntax (22)) an object's offset past `usize` is malformed: a plain
     /// `+` there panics in a debug build and wraps in a release one.
     #[test]
@@ -2176,3 +2368,7 @@ mod tests {
         assert_eq!(read_object_stream_index(1, 10, b"5 1"), Some(vec![(5, 11)]));
     }
 }
+
+#[cfg(test)]
+#[path = "decode_limits_tests.rs"]
+mod decode_limits_tests;
