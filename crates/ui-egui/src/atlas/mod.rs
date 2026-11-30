@@ -16,6 +16,7 @@ pub(crate) mod tear_off;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod updates;
 
+use crate::windows::WindowId;
 use crate::{PdfCraftApp, QuickTool};
 use pdfcraft_atlas::takeoff::{Listing, MarkText, Status};
 use pdfcraft_engine::{DocId, Document, Edit};
@@ -40,6 +41,8 @@ pub(crate) struct AtlasState {
     pub(crate) updates: updates::UpdateState,
     /// A tab torn off its strip, carried in its own window while the button is held.
     pub(crate) tear_off: Option<tear_off::TornTab>,
+    /// Windows that open maximized when they first show (`tear_off::opening`).
+    pub(crate) maximize: Vec<WindowId>,
 }
 
 impl AtlasState {
