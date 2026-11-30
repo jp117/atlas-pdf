@@ -76,8 +76,8 @@ It also:
 Drag a document tab down out of the tab strip and let go: it opens in a window of its own, with
 its unsaved changes and undo history. Drag it past the edge of the window and the new window comes
 along at once, staying under the pointer while you hold the button, onto any monitor, and stays
-where you let go. Taken from a maximized window and dropped on another monitor, it opens maximized
-there; otherwise it is never bigger than the monitor it lands on. Inside the window a drag works as
+where you let go. Taken from a maximized window, it opens maximized on whichever monitor you drop it
+on, the one it came from included; otherwise it is never bigger than the monitor it lands on. Inside the window a drag works as
 before: the right half of the page splits the view. Carry it over any window's tab strip, the one it came from included, and the window steps
 aside while a line marks where the tab will land; let go there and it joins that strip. Escape
 puts the tab back where it was. A tab's right-click menu has **Move to new window** and

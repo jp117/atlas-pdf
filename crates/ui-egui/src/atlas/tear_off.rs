@@ -8,12 +8,18 @@
 //! - over a window's tab strip (the one it came from included) the carried window hides, that
 //!   strip marks where the tab lands, and releasing puts it there;
 //! - released anywhere else, the window stays where it is. A window taken from a maximized one
-//!   and dropped off it (on another monitor) is maximized there; any other is kept smaller than
-//!   its monitor;
+//!   is maximized on the monitor it was dropped on, the one it came from included; any other is
+//!   kept smaller than its monitor;
 //! - Escape puts the tab back where it was.
 //!
 //! While the pointer is still inside the window, a dragged tab does what it does in PdfCraft:
-//! split view's right half splits, and anywhere else opens the window where it is let go.
+//! split view's right half splits, and anywhere else opens the window where it is let go
+//! (maximized, when the window it left is).
+//!
+//! The desktop maximizes a window on the monitor that holds most of it, which near a monitor's
+//! edge need not be the one under the pointer. So before it is maximized the window is moved
+//! onto that monitor: inside the maximized window it came from (which covers its monitor) when
+//! dropped there, clear of it when dropped beyond it.
 //!
 //! The window the drag began in keeps the pointer until the button comes up (Windows captures
 //! it, X11's grab holds it), so the drag is read from that window's input however far the
@@ -63,7 +69,7 @@ pub(crate) fn carrying(app: &PdfCraftApp) -> bool {
 }
 
 /// The size of a window taken from the window with geometry `source`, in points: the same,
-/// or smaller than a maximized one, so it doesn't open as large as the monitor.
+/// or smaller than a maximized one, for when it is restored from maximized.
 pub(crate) fn new_window_size(source: &WindowGeometry) -> Vec2 {
     if source.maximized { source.rect.size() * FROM_MAXIMIZED } else { source.rect.size() }
 }
@@ -95,10 +101,33 @@ pub(crate) fn begin(app: &mut PdfCraftApp, ctx: &egui::Context, doc: DocId, from
     true
 }
 
+/// Called as window `id` (`size` points, at `pos`) is opened for a tab taken from window
+/// `from`, dropped at `at` (physical pixels) if it was dragged: a window taken from a maximized
+/// one opens maximized, except while it carries the tab (it is maximized when the tab is
+/// dropped). Returns where to open it instead, so that it is maximized on the monitor under `at`.
+pub(crate) fn opening(app: &mut PdfCraftApp, id: WindowId, from: WindowId, at: Option<Pos2>, size: Vec2, pos: Option<Pos2>) -> Option<Pos2> {
+    let Some(source) = app.window_geometry.get(&from).filter(|g| g.maximized).cloned() else { return pos };
+    if carrying(app) {
+        return pos;
+    }
+    app.atlas.maximize.push(id);
+    let (Some(at), Some(pos)) = (at, pos) else { return pos };
+    let ppp = source.ppp;
+    if !source.known || ppp <= 0.0 {
+        return Some(pos);
+    }
+    let window = Rect::from_min_size(pos * ppp, size * ppp);
+    Some(pos + onto_pointer_monitor(window, source.screen_rect(), at) / ppp)
+}
+
 /// The builder of window `id`: a window opened to carry a tab doesn't take the focus on
 /// Windows, where the window that has the pointer could lose it. It gets the focus when the
-/// tab is dropped.
-pub(crate) fn builder(app: &PdfCraftApp, id: WindowId, builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
+/// tab is dropped. A window [`opening`] maximized opens so.
+pub(crate) fn builder(app: &mut PdfCraftApp, id: WindowId, mut builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
+    if let Some(i) = app.atlas.maximize.iter().position(|w| *w == id) {
+        app.atlas.maximize.swap_remove(i);
+        builder = builder.with_maximized(true);
+    }
     match &app.atlas.tear_off {
         Some(torn) if cfg!(windows) && app.window_of_doc(torn.doc) == Some(id) && id != torn.source => builder.with_active(false),
         _ => builder,
@@ -237,12 +266,47 @@ fn drop_carried(app: &mut PdfCraftApp, ctx: &egui::Context, torn: &TornTab, wind
         ctx.send_viewport_cmd_to(viewport, ViewportCommand::Visible(true));
     }
     ctx.send_viewport_cmd_to(viewport, ViewportCommand::Focus);
-    if torn.from_maximized.is_some_and(|source| !source.contains(torn.pointer)) {
+    if let Some(source) = torn.from_maximized {
+        if let Some(g) = app.window_geometry.get(&window).filter(|g| g.known && g.placed && g.ppp > 0.0) {
+            let shift = onto_pointer_monitor(g.screen_rect(), source, torn.pointer) / g.ppp;
+            if shift != Vec2::ZERO && shift.is_finite() {
+                ctx.send_viewport_cmd_to(viewport, ViewportCommand::OuterPosition(g.origin - g.frame + shift));
+            }
+        }
         ctx.send_viewport_cmd_to(viewport, ViewportCommand::Maximized(true));
     } else if let Some(g) = app.window_geometry.get(&window)
         && let Some(size) = fit_to_monitor(g.rect.size(), g.monitor)
     {
         ctx.send_viewport_cmd_to(viewport, ViewportCommand::InnerSize(size));
+    }
+}
+
+/// How far to move a window at `window` so that the desktop, maximizing it on the monitor that
+/// holds most of it, maximizes it on the monitor under `pointer`. `source` is the maximized
+/// window the tab came from, which covers its monitor: dropped inside it, the window moves
+/// inside it; dropped beyond it, the window moves clear of it, on the pointer's side. All in
+/// physical pixels.
+fn onto_pointer_monitor(window: Rect, source: Rect, pointer: Pos2) -> Vec2 {
+    // The shift that puts [lo, hi] inside [min, max], its start first when it is too long.
+    let into = |lo: f32, hi: f32, min: f32, max: f32| {
+        if lo < min {
+            min - lo
+        } else if hi > max {
+            (max - hi).max(min - lo)
+        } else {
+            0.0
+        }
+    };
+    if source.contains(pointer) {
+        vec2(into(window.min.x, window.max.x, source.min.x, source.max.x), into(window.min.y, window.max.y, source.min.y, source.max.y))
+    } else if pointer.x < source.min.x {
+        vec2((source.min.x - window.max.x).min(0.0), 0.0)
+    } else if pointer.x > source.max.x {
+        vec2((source.max.x - window.min.x).max(0.0), 0.0)
+    } else if pointer.y < source.min.y {
+        vec2(0.0, (source.min.y - window.max.y).min(0.0))
+    } else {
+        vec2(0.0, (source.max.y - window.min.y).max(0.0))
     }
 }
 
@@ -265,6 +329,33 @@ mod tests {
         assert_eq!(fit_to_monitor(vec2(2560.0, 1400.0), monitor), Some(vec2(1728.0, 972.0)));
         assert_eq!(fit_to_monitor(vec2(2560.0, 1400.0), None), None, "monitor unknown");
         assert_eq!(fit_to_monitor(vec2(2560.0, 1400.0), Some(Vec2::ZERO)), None);
+    }
+
+    #[test]
+    fn a_window_maximized_where_it_is_dropped_is_moved_onto_that_monitor_first() {
+        // Two 1920 x 1080 monitors side by side; the tab came from a window maximized on the
+        // right one.
+        let source = Rect::from_min_size(Pos2::new(1920.0, 0.0), vec2(1920.0, 1040.0));
+        let window = |min: Pos2| Rect::from_min_size(min, vec2(1440.0, 780.0));
+        let on_left = |r: Rect| r.max.x <= source.min.x;
+        // Dropped near the left monitor's right edge, most of the window is on the right one:
+        // it moves clear of it, and still holds the pointer.
+        let pointer = Pos2::new(1700.0, 300.0);
+        let w = window(pointer - vec2(60.0, 20.0));
+        let moved = w.translate(onto_pointer_monitor(w, source, pointer));
+        assert!(on_left(moved) && moved.contains(pointer), "{moved:?}");
+        // Already on the left monitor: it stays.
+        let w = window(Pos2::new(100.0, 100.0));
+        assert_eq!(onto_pointer_monitor(w, source, Pos2::new(160.0, 120.0)), Vec2::ZERO);
+        // Dropped on the right monitor's own pages near its right edge: it moves inside it.
+        let pointer = Pos2::new(3500.0, 900.0);
+        let w = window(pointer - vec2(60.0, 20.0));
+        let moved = w.translate(onto_pointer_monitor(w, source, pointer));
+        assert!(source.contains_rect(moved), "{moved:?}");
+        // Dropped beyond its top (a monitor above): it moves above it.
+        let pointer = Pos2::new(2500.0, -10.0);
+        let w = window(pointer - vec2(60.0, 20.0));
+        assert!(w.translate(onto_pointer_monitor(w, source, pointer)).max.y <= source.min.y);
     }
 
     #[test]

@@ -657,6 +657,8 @@ impl PdfCraftApp {
         let pos = at.map(|p| Pos2::new(p.x / ppp, p.y / ppp) - TAB_GRIP).or_else(|| source.map(|g| g.rect.min + CASCADE));
         let id = WindowId(self.next_window_id);
         self.next_window_id = self.next_window_id.saturating_add(1);
+        // Atlas fork: taken from a maximized window, it opens maximized on the monitor it was dropped on.
+        let pos = crate::atlas::tear_off::opening(self, id, from, at, size, pos);
         let state = WindowState { views: vec![view], active: Some(0), mode, left, left_open, right, all_tools_expanded, ..WindowState::default() };
         self.windows.push(WindowSlot { id, state: Some(state), wanted: Some((pos, size)) });
         self.focused_window = id;
