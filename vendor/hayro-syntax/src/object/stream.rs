@@ -173,6 +173,11 @@ impl<'a> Stream<'a> {
         &self.dict
     }
 
+    /// The immutable ordinary-stream decode policy of this stream's document.
+    pub fn decode_limits(&self) -> crate::DecodeLimits {
+        self.dict.ctx().decode_limits()
+    }
+
     /// Return the object identifier of the stream.
     pub fn obj_id(&self) -> ObjectIdentifier {
         self.dict.obj_id().unwrap_or_else(|| {
@@ -196,9 +201,7 @@ impl<'a> Stream<'a> {
             filters_and_params.params.first(),
         ) {
             ([], _) => Incremental::Plain,
-            ([Filter::FlateDecode], Some(params)) if crate::filter::flate_is_plain(params) => {
-                Incremental::Flate
-            }
+            ([Filter::FlateDecode], Some(params)) if crate::filter::flate_is_plain(params) => Incremental::Flate,
             _ => Incremental::Whole,
         }
     }
@@ -223,9 +226,9 @@ impl<'a> Stream<'a> {
 
     /// PdfCraft patch: the decoded data of the stream, for callers that budget what a page
     /// holds. Flate, LZW and RunLength stop at `max` bytes (and at
-    /// [`crate::filter::MAX_DECODED_STREAM`] in any case). A stream without filters is returned
-    /// as it is; ASCIIHex and ASCII85 barely expand, and the image codecs stop at their own pixel
-    /// limits.
+    /// this PDF's ordinary stream limit in any case), and a JBIG2 page that would decode past it
+    /// is refused. A stream without filters is returned as it is; ASCIIHex and ASCII85 barely
+    /// expand, and the other image codecs stop at their own pixel limits.
     pub fn decoded_within(&self, max: usize) -> Result<Cow<'a, [u8]>, DecodeFailure> {
         self.decode_within(&ImageDecodeParams::default(), max)
             .map(|r| r.data)
@@ -236,6 +239,7 @@ impl<'a> Stream<'a> {
         image_params: &ImageDecodeParams,
         max: usize,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
+        crate::cancel::check(self.dict.ctx().control()).ok_or(DecodeFailure::StreamDecode)?;
         self.decode_raw_within(self.raw_data(), image_params, max)
     }
 
@@ -255,7 +259,10 @@ impl<'a> Stream<'a> {
         image_params: &ImageDecodeParams,
         max: usize,
     ) -> Result<FilterResult<'a>, DecodeFailure> {
+        let control = self.dict.ctx().control();
+        crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
         let filters_and_params = self.filters_and_params();
+        crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
         let count = filters_and_params.filters.len();
 
         let mut current: Option<FilterResult<'a>> = None;
@@ -272,7 +279,7 @@ impl<'a> Stream<'a> {
                 continue;
             }
             // PdfCraft patch: see `filter::decode_limit`.
-            let limit = crate::filter::decode_limit(image_params, i + 1 == count).min(max);
+            let limit = crate::filter::decode_limit(image_params, i + 1 == count, self.dict.ctx().decode_limits()).min(max);
             // PdfCraft patch: the last filter of an image produces its rows.
             let rows = (i + 1 == count && image_params.height > 0)
                 .then(|| usize::try_from(image_params.height).ok())
@@ -282,11 +289,13 @@ impl<'a> Stream<'a> {
                 params,
                 image_params,
                 limit,
+                self.dict.ctx().control(),
                 rows,
             )?;
             current = Some(new);
         }
 
+        crate::cancel::check(control).ok_or(DecodeFailure::StreamDecode)?;
         Ok(current.unwrap_or(FilterResult {
             data,
             image_data: None,
@@ -327,6 +336,7 @@ impl<'a> Readable<'a> for Stream<'a> {
                 parse_declared(r, &dict, true)
             })
             .or_else(|| {
+                crate::cancel::check(ctx.control())?;
                 warn!("failed to parse stream, trying to parse it manually");
 
                 r.jump(offset);
@@ -439,8 +449,9 @@ fn parse_fallback<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>>
     forward_stream_eol(r)?;
 
     let tail = r.tail()?;
-    let endstream_offset = find_endstream_token(tail)?;
-    let data_end = trim_trailing_ascii_whitespace(&tail[..endstream_offset]);
+    let control = dict.ctx().control();
+    let endstream_offset = find_endstream(tail, control)?;
+    let data_end = trim_trailing_ascii_whitespace(&tail[..endstream_offset], control)?;
     let data = tail.get(..data_end)?;
 
     r.read_bytes(endstream_offset)?;
@@ -475,12 +486,28 @@ fn parse_declared<'a>(r: &mut Reader<'a>, dict: &Dict<'a>, at_an_end: bool) -> O
     Some(Stream::new(data, dict.clone()))
 }
 
+fn find_endstream_raw(data: &[u8], control: Option<&crate::cancel::Control>) -> Option<usize> {
+    const NEEDLE: &[u8] = b"endstream";
+    if control.is_none() {
+        return find_needle(data, NEEDLE);
+    }
+    for start in (0..data.len()).step_by(64 * 1024) {
+        crate::cancel::check(control)?;
+        // Look ahead past each chunk so a keyword crossing its boundary is preserved.
+        let end = start.saturating_add(64 * 1024 + NEEDLE.len() - 1).min(data.len());
+        if let Some(offset) = find_needle(data.get(start..end)?, NEEDLE) {
+            return Some(start + offset);
+        }
+    }
+    None
+}
+
 /// PdfCraft patch (36): the first `endstream` in `data` that is a whole token (ISO 32000-2
 /// 7.2.3), not the start of payload bytes such as `endstreamer`.
-fn find_endstream_token(data: &[u8]) -> Option<usize> {
+fn find_endstream(data: &[u8], control: Option<&crate::cancel::Control>) -> Option<usize> {
     let mut from = 0;
     loop {
-        let at = from + find_needle(data.get(from..)?, b"endstream")?;
+        let at = from + find_endstream_raw(data.get(from..)?, control)?;
         let end = at + b"endstream".len();
         if !data.get(end).copied().is_some_and(is_regular_character) {
             return Some(at);
@@ -537,18 +564,20 @@ fn skip_trivia(mut data: &[u8]) -> &[u8] {
     }
 }
 
-fn trim_trailing_ascii_whitespace(data: &[u8]) -> usize {
-    let mut end = data.len();
+fn trim_trailing_ascii_whitespace(data: &[u8], control: Option<&crate::cancel::Control>) -> Option<usize> {
+   let mut end = data.len();
+    let mut checks = crate::cancel::Checkpoints::new(control);
 
     while data
         .get(end.wrapping_sub(1))
         .copied()
         .is_some_and(is_white_space_character)
     {
+        checks.at(data.len() - end)?;
         end -= 1;
     }
 
-    end
+    Some(end)
 }
 
 impl<'a> TryFrom<Object<'a>> for Stream<'a> {
@@ -600,6 +629,47 @@ mod tests {
         assert_eq!(stream.data, b"abcdefghij");
     }
 
+    #[test]
+    fn fallback_search_polls_before_reaching_a_distant_endstream() {
+        use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let armed = alloc::sync::Arc::new(AtomicBool::new(false));
+        let polls = alloc::sync::Arc::new(AtomicUsize::new(0));
+        let flag = armed.clone();
+        let counter = polls.clone();
+        let cancel = crate::Cancellation::new(move || flag.load(Ordering::Relaxed) && counter.fetch_add(1, Ordering::Relaxed) + 1 == 2);
+        let control = crate::cancel::Control::new(&cancel);
+        let ctx = ReaderContext::dummy_with_control(crate::DecodeLimits::default(), Some(control));
+        let dict = Reader::new(b"<< >>").read_with_context::<crate::object::Dict<'_>>(&ctx).unwrap();
+        let mut data = b"stream\n".to_vec();
+        data.extend(core::iter::repeat_n(b'x', 2 << 20));
+        data.extend_from_slice(b"\nendstream");
+        armed.store(true, Ordering::Relaxed);
+        assert!(super::parse_fallback(&mut Reader::new(&data), &dict).is_none());
+        assert_eq!(polls.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn fallback_preserves_endstream_across_search_boundaries() {
+        for length in (64 * 1024 - 9)..(64 * 1024 + 2) {
+            let (control, _) = crate::cancel::stop_at(usize::MAX);
+            let ctx = ReaderContext::dummy_with_control(crate::DecodeLimits::default(), Some(control));
+            let dict = Reader::new(b"<< >>").read_with_context::<crate::object::Dict<'_>>(&ctx).unwrap();
+            let mut data = b"stream\n".to_vec();
+            data.extend(core::iter::repeat_n(b'x', length));
+            data.extend_from_slice(b"endstream");
+            let stream = super::parse_fallback(&mut Reader::new(&data), &dict).unwrap();
+            assert_eq!(stream.data, alloc::vec![b'x'; length]);
+        }
+    }
+
+    #[test]
+    fn fallback_whitespace_trimming_is_cancellable_too() {
+        use core::sync::atomic::Ordering;
+        let (control, polls) = crate::cancel::stop_at(2);
+        assert!(super::trim_trailing_ascii_whitespace(&alloc::vec![b' '; 2 << 20], Some(&control)).is_none());
+        assert_eq!(polls.load(Ordering::Relaxed), 2);
+    }
+
     /// A dictionary followed by some other object's stream is not itself a stream.
     /// `parse_fallback` used to latch onto that later `stream` keyword.
     #[test]
@@ -607,5 +677,56 @@ mod tests {
         let data = b"<< /Yes 5 0 R /Off 6 0 R >>\nendobj\n11 0 obj << /Length 5 >> stream\nhello\nendstream";
         let mut r = Reader::new(data);
         assert!(r.read_with_context::<Stream<'_>>(&ReaderContext::dummy()).is_none());
+    }
+
+    /// PdfCraft patch (20): spaces or tabs between `stream` and its line break are skipped.
+    #[test]
+    fn stream_keyword_may_be_followed_by_spaces_before_the_line_break() {
+        for data in [
+            &b"<< /Length 10 >> stream \r\nabcdefghij\nendstream"[..],
+            &b"<< /Length 10 >> stream\t \nabcdefghij\nendstream"[..],
+            &b"<< /Length 999 >> stream \r\nabcdefghij\nendstream"[..],
+        ] {
+            let mut r = Reader::new(data);
+            let stream = r
+                .read_with_context::<Stream<'_>>(&ReaderContext::dummy())
+                .unwrap();
+
+            assert_eq!(stream.data, b"abcdefghij");
+        }
+    }
+
+    /// PdfCraft patch (36): the bytes of the stream read from `data`, or `None`.
+    fn read_data(data: &[u8]) -> Option<alloc::vec::Vec<u8>> {
+        Reader::new(data).read_with_context::<Stream<'_>>(&ReaderContext::dummy()).map(|s| s.data.to_vec())
+    }
+
+    /// PdfCraft patch (36, ISO 32000-2 7.3.8.2): a stream whose `endstream` is misspelt (`endstrea`)
+    /// or left out before `endobj` is its `/Length`, not the bytes up to a later object's `endstream`.
+    #[test]
+    fn a_stream_without_endstream_is_its_length_before_a_later_one() {
+        for end in ["endstrea\nendobj", "endobj"] {
+            let data = format!("<< /Length 5 >> stream\nHELLO\n{end}\n5 0 obj << /Length 5 >> stream\nWORLD\nendstream\nendobj\n");
+            assert_eq!(read_data(data.as_bytes()).as_deref(), Some(&b"HELLO"[..]), "{end:?}");
+        }
+        // No `/Length` the data holds, and nothing to search for: not a stream.
+        assert_eq!(read_data(b"<< /Length 99 >> stream\nHELLO\nendstrea"), None);
+        assert_eq!(read_data(b"<< >> stream\nHELLO\nendstrea"), None);
+    }
+
+    /// PdfCraft patch (36): a wrong `/Length` that stops before payload that begins like an end marker
+    /// does not end the stream there (a token runs on through regular characters, ISO 32000-2 7.2.3);
+    /// an `endobj` or `endstrea` the object does not end after (`endobj more`) does not either, while one
+    /// followed by another object's header, `trailer` or the end of the data does.
+    #[test]
+    fn a_stream_does_not_end_inside_a_longer_word() {
+        for word in ["endobject", "endstreak", "endstreamer", "endobj more", "endstrea more", "endstrea endobj more"] {
+            let data = format!("<< /Length 5 >> stream\nHELLO {word} more\nendstream\nendobj\n");
+            assert_eq!(read_data(data.as_bytes()), Some(format!("HELLO {word} more").into_bytes()), "{word}");
+        }
+        for end in ["endobj\n", "endstrea\n", "endstrea\nendobj\n%c\n", "endstrea\n6 0 obj << >> endobj\n", "endobj\ntrailer\n"] {
+            let data = format!("<< /Length 5 >> stream\nHELLO\n{end}");
+            assert_eq!(read_data(data.as_bytes()).as_deref(), Some(&b"HELLO"[..]), "{end:?}");
+        }
     }
 }

@@ -209,7 +209,7 @@ impl Automation {
                 // The caller chose one paper for every page, so the rules only choose the printer.
                 let (paper, _) = paper_named(Some(paper))?;
                 let printer = printer_for_paper(paper, &rules, &names, &hint)?;
-                let options = JobOptions::read(a, default_layout(plan.single().filter(|g| g.paper == Some(paper))))?;
+                let options = JobOptions::read(a, default_layout(plan.single().filter(|g| g.paper == Some(paper))), self.managed_colour(a)?)?;
                 let selected = Selected { printer: &printer, paper, one_page_per_sheet: matches!(options.layout, Layout::Size(_)) };
                 if !allow && let Some(found) = print_rules::conflict(plan.single(), selected, &rules, Some(&names)) {
                     return Err(conflict_error(&found));
@@ -227,7 +227,7 @@ impl Automation {
                     let Some(paper) = group.paper else {
                         return Err(bad(format!("{} Pass paper: this size isn't a standard paper.{hint}", group.reason())));
                     };
-                    let options = JobOptions::read(a, default_layout(Some(group)))?;
+                    let options = JobOptions::read(a, default_layout(Some(group)), self.managed_colour(a)?)?;
                     let (printer, reason) = match printer_asked {
                         None => (None, format!("{} detected", group.size_name())),
                         Some(asked) if asked.eq_ignore_ascii_case(AUTO) => match &group.route {
@@ -290,7 +290,7 @@ impl Automation {
             match (&job.printer, path) {
                 (Some(printer), _) => {
                     let media = print::cups_media(job.paper);
-                    let spooled = spool_job(a, printer, job.title.clone(), job.options.duplex, media, job.options.raster, &sheets)
+                    let spooled = spool_job(a, printer, job.title.clone(), job.options.duplex, media, job.options.raster.as_ref(), &sheets)
                         .and_then(|spec| submit(bytes, spec));
                     match spooled {
                         Ok(receipt) => report["job"] = receipt,

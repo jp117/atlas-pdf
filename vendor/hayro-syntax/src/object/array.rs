@@ -2,7 +2,7 @@
 
 use crate::object::macros::object;
 use crate::object::r#ref::MaybeRef;
-use crate::object::{FromBytes, Object, ObjectLike};
+use crate::object::{FromBytes, Null, Object, ObjectLike};
 use crate::reader::Reader;
 use crate::reader::{Readable, ReaderContext, ReaderExt, Skippable};
 use alloc::vec::Vec;
@@ -62,7 +62,7 @@ impl Debug for Array<'_> {
             debug_list.entry(&i);
         });
 
-        Ok(())
+        debug_list.finish()
     }
 }
 
@@ -129,16 +129,30 @@ impl<'a> Iterator for ArrayIter<'a> {
         self.reader.skip_white_spaces_and_comments();
 
         if !self.reader.at_end() {
-            // Objects are already guaranteed to be valid.
-            let item = self
-                .reader
-                .read_with_context::<MaybeRef<Object<'_>>>(&self.ctx)
-                .unwrap();
-            return Some(item);
+            // Validation and object parsing can differ on malformed input. End
+            // iteration on failure rather than relying on that parser invariant.
+            let item = self.reader.read_with_context::<MaybeRef<Object<'_>>>(&self.ctx);
+            if item.is_none() {
+                self.reader.jump_to_end();
+            }
+            return item;
         }
 
         None
     }
+}
+
+/// PdfCraft patch (46): step over an array item at `start` that the first pass skipped but no
+/// object is read from. `None` (end the iteration) if it can't be skipped or the skip makes no
+/// progress, so a caller never loops.
+fn skip_unreadable_item<'a>(mut start: Reader<'a>, ctx: &ReaderContext<'a>) -> Option<Reader<'a>> {
+    let from = start.offset();
+    if ctx.in_content_stream() {
+        start.skip::<Object<'_>>(true)?;
+    } else {
+        start.skip::<MaybeRef<Object<'_>>>(false)?;
+    }
+    (start.offset() > from).then_some(start)
 }
 
 /// An iterator over the array that resolves objects of a specific type.
@@ -197,9 +211,28 @@ impl<'a> FlexArrayIter<'a> {
                 return self.reader.read_with_context::<T>(&self.ctx);
             }
 
-            return match self.reader.read_with_context::<MaybeRef<T>>(&self.ctx)? {
-                MaybeRef::Ref(r) => self.ctx.xref().get_with::<T>(r.into(), &self.ctx),
-                MaybeRef::NotRef(i) => Some(i),
+            let start = self.reader.clone();
+            return match self.reader.read_with_context::<MaybeRef<T>>(&self.ctx) {
+                Some(MaybeRef::Ref(r)) => self.ctx.xref().get_with::<T>(r.into(), &self.ctx),
+                Some(MaybeRef::NotRef(i)) => Some(i),
+                // PdfCraft patch (46): an item no object is read from (a lone sign such as `+`)
+                // reads as null in its slot, as in `raw_iter`, instead of ending the iteration
+                // and losing the items after it. An object of another type still ends it. The
+                // slot is passed only when null is a `T`: a typed read that fails leaves it in
+                // place, as a value of another type is, so the caller can read it as another type.
+                None => {
+                    let mut probe = start.clone();
+                    if probe
+                        .read_with_context::<MaybeRef<Object<'a>>>(&self.ctx)
+                        .is_some()
+                    {
+                        return None;
+                    }
+                    let after = skip_unreadable_item(start, &self.ctx)?;
+                    let item = Object::Null(Null).cast::<T>()?;
+                    self.reader = after;
+                    Some(item)
+                }
             };
         }
 
@@ -342,6 +375,27 @@ mod tests {
     }
 
     #[test]
+    fn raw_iteration_accepts_standalone_plus_and_preserves_later_items() {
+        // The array validator accepts '+', but the old Number reader rejected it,
+        // making raw iteration panic before reaching the following number.
+        for bytes in [b"[+ 3]".as_slice(), b"[- 3]", b"[. 3]", b"[+. 3]", b"[-. 3]"] {
+            let values = array_ref_impl(bytes).unwrap();
+            assert_eq!(values.len(), 2);
+            assert!(matches!(values[0], MaybeRef::NotRef(Object::Number(n)) if n.as_i64() == 0));
+            assert!(matches!(values[1], MaybeRef::NotRef(Object::Number(n)) if n.as_i64() == 3));
+        }
+    }
+
+    #[test]
+    fn raw_iteration_ends_on_object_parse_failure_without_panicking() {
+        // Exercise the defensive branch directly, independently of validation.
+        let mut iter = super::ArrayIter::new(b"+abc 3", ReaderContext::dummy_ref());
+        assert!(iter.next().is_none());
+        assert!(iter.reader.at_end());
+        assert!(iter.next().is_none());
+    }
+
+    #[test]
     fn empty_array_1() {
         let res = array_impl(b"[]").unwrap();
         assert!(res.is_empty());
@@ -423,5 +477,29 @@ mod tests {
         let res = array_impl(b"[(Hi) /Test]trialing data").unwrap();
         assert!(matches!(res[0], Object::String(_)));
         assert!(matches!(res[1], Object::Name(_)));
+    }
+
+    #[test]
+    fn array_with_unreadable_item() {
+        for bytes in [
+            b"[true false /#zz true]".as_slice(),
+            b"[true false 12-.5 true]",
+        ] {
+            let values = array_ref_impl(bytes).unwrap();
+            assert_eq!(values.len(), 2);
+            assert!(matches!(values[0], MaybeRef::NotRef(Object::Boolean(true))));
+            assert!(matches!(
+                values[1],
+                MaybeRef::NotRef(Object::Boolean(false))
+            ));
+
+            let array = Reader::new(bytes)
+                .read_with_context::<Array<'_>>(&ReaderContext::new(XRef::dummy(), false))
+                .unwrap();
+            assert_eq!(
+                alloc::format!("{array:?}"),
+                "[Boolean(true), Boolean(false)]"
+            );
+        }
     }
 }

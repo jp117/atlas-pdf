@@ -282,14 +282,16 @@ pub fn render_into<'a>(
     // PdfCraft patch (18): the page renders as one transparency group (the page group). Its
     // objects composite with an initially transparent backdrop, and the group is then put on
     // the paper (ISO 32000-2, page group), so a blend mode only blends where something was
-    // drawn: a /BM /Screen fill over an empty part of the page keeps its colour (#2970).
-    // Under reading colours the background is painted *inside* the group instead, as its
+    // drawn: a /BM /Screen fill over an empty part of the page keeps its color (#2970).
+    // Under reading colors the background is painted *inside* the group instead, as its
     // initial backdrop, so a Multiply highlight blends with the dark background: outside it,
-    // the highlight kept its own flat colour and the words under it vanished into the band
-    // (#1548). Reading colours replace the page's colours anyway; for document colours the
+    // the highlight kept its own flat color and the words under it vanished into the band
+    // (#1548). Reading colors replace the page's colors anyway; for document colors the
     // background stays outside, or every separable mode but Normal, Multiply, Darken and
-    // HardLight would blend with the white paper.
-    let backdrop_inside = render_settings.color_replacement.is_some();
+    // HardLight would blend with the white paper. Craft patch: a plate render keeps the
+    // background inside as well, so blend modes on a separation's film blend with the paper.
+    let backdrop_inside =
+        render_settings.color_replacement.is_some() || interpreter_settings.plate.is_some();
     if backdrop_inside {
         device.push_transparency_group(1.0, None, BlendMode::Normal);
     }
@@ -719,7 +721,7 @@ mod color_replacement_render_tests {
     }
 }
 
-/// PdfCraft patch (19): a mesh shading paints its triangles alone (`EncodedShadingPattern::extent`),
+/// PdfCraft patch (#3296): a mesh shading paints its triangles alone (`EncodedShadingPattern::extent`),
 /// and one with no triangle on the canvas paints nothing.
 #[cfg(test)]
 mod mesh_extent_tests {
@@ -818,18 +820,29 @@ mod mesh_extent_tests {
             let p = render_at(fixture("/Sh0 sh", (100, 100, 110, 110)), scale);
             let at = |x: f32, y: f32| ((x * scale) as u16, (y * scale) as u16);
             let (x, y) = at(102.5, 97.5);
-            assert_eq!(px(&p, x, y), [255, 0, 0, 255], "scale {scale}: inside the triangle");
+            assert_eq!(
+                px(&p, x, y),
+                [255, 0, 0, 255],
+                "scale {scale}: inside the triangle"
+            );
             let (x, y) = at(108.5, 91.5);
             assert_eq!(px(&p, x, y), white, "scale {scale}: past the hypotenuse");
             let (x, y) = at(150.0, 50.0);
             assert_eq!(px(&p, x, y), white, "scale {scale}: far from it");
             let (x, y) = at(10.0, 190.0);
-            assert_eq!(px(&p, x, y), white, "scale {scale}: the texture is not repeated");
+            assert_eq!(
+                px(&p, x, y),
+                white,
+                "scale {scale}: the texture is not repeated"
+            );
             // A 10 × 10 pt right triangle covers 50 pt²; the sampler counts the pixels whose
             // corner lies inside it (36 at scale 1, nearer 50 as the scale grows), and nothing
             // beyond its own bounding box is touched.
             let area = inked(&p) as f32 / (scale * scale);
-            assert!((30.0..=60.0).contains(&area), "scale {scale}: {area} pt² inked");
+            assert!(
+                (30.0..=60.0).contains(&area),
+                "scale {scale}: {area} pt² inked"
+            );
         }
     }
 
@@ -838,7 +851,11 @@ mod mesh_extent_tests {
     fn a_mesh_keeps_the_graphics_state_alpha() {
         let p = render_at(fixture("/Half gs /Sh0 sh", (100, 100, 110, 110)), 1.0);
         let [r, g, b, a] = px(&p, 102, 97);
-        assert!(r == 255 && (120..=136).contains(&g) && g == b && a == 255, "{:?}", [r, g, b, a]);
+        assert!(
+            r == 255 && (120..=136).contains(&g) && g == b && a == 255,
+            "{:?}",
+            [r, g, b, a]
+        );
     }
 
     /// A mesh whose triangle lies off the canvas paints nothing, and costs no texture.

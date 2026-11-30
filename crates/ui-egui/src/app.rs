@@ -72,6 +72,8 @@ impl PdfCraftApp {
             status_captions_lang: None,
             views: Vec::new(),
             closed_tabs: Vec::new(),
+            rename_draft: None,
+            rename_returned: rename_ui::Returned::default(),
             active: None,
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,
@@ -110,6 +112,7 @@ impl PdfCraftApp {
             scroll_speed: scroll_speed::ScrollSpeed::default(),
             invert_middle_drag: false,
             animation_effects: motion::AnimationEffects::default(),
+            full_screen_escape_exits: true,
             motion: motion::Motion::default(),
             language: i18n::AUTO.to_string(),
             ui_scale: None,
@@ -178,6 +181,8 @@ impl PdfCraftApp {
             open_prepare_gate: None,
             pinned: Default::default(),
             recent_check: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            reveal_errors: Default::default(),
             pinned_tools: Vec::new(),
             pin_tool_search: String::new(),
             toast: None,
@@ -186,6 +191,7 @@ impl PdfCraftApp {
             script_messages_dropped: 0,
             toast_dropped: 0,
             integrated_titlebar: false,
+            titlebar_lights_right: None,
             window_controls: None,
             system_title_bar: false,
             windows: Vec::new(),
@@ -587,7 +593,7 @@ impl eframe::App for PdfCraftApp {
     /// Each frame's work before drawing: opens, operating-system and control-channel requests,
     /// the quit guard, shortcuts, and the background jobs' results.
     ///
-    /// Last-resort guard (AGENTS.md §4, #3914): a panic in a frame is reported and the app, with
+    /// Last-resort guard (app-agents.md rule 13, #3914): a panic in a frame is reported and the app, with
     /// every open tab, keeps running; see `frame_guard`.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.begin_logic();
@@ -685,6 +691,8 @@ impl PdfCraftApp {
         self.poll_pending_opens();
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_pending_destinations();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.show_reveal_errors();
         // Remember user work even if its tab is subsequently closed or Home is selected.
         self.startup_superseded |= !self.views.is_empty() || self.combine_showing() || self.dialog.is_some() || self.password_prompt.is_some();
         #[cfg(target_arch = "wasm32")]
@@ -822,6 +830,8 @@ impl PdfCraftApp {
             let out = self.session.take_js_output(id);
             self.handle_js(id, out);
         }
+        // The active document's page actions and timers, in each window.
+        self.script_tick(ctx);
         // ⌘Q in any window quits, asking about unsaved changes (`guard_quit` keeps egui's own
         // quit shortcut off: it ignores extra Alt/Shift, including Ctrl+Alt+Q for '@').
         let quit = ctx.input(|i| {
@@ -876,6 +886,8 @@ impl PdfCraftApp {
                 }
             }
         }
+        // Rename… comes back in the window showing its document (`reopen_returned_rename`).
+        self.reopen_returned_rename();
         // Atlas fork: a preSign step is settled in the window of its document, where the Sign
         // dialog that may still use it opens (any window once the document has closed).
         if self.presign.is_some_and(|(doc, _)| self.window_of_doc(doc).is_none_or(|w| w == self.current_window)) {

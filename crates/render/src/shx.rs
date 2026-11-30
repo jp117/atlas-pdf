@@ -9,8 +9,8 @@
 //! text tools and "text inside this box" all see them.
 
 use crate::text::{PageText, TextGlyph};
-use hayro::hayro_interpret::hayro_syntax::object::{Array, Dict, Rect as PdfRect, String as PdfString};
-use hayro::hayro_interpret::hayro_syntax::page::Page;
+use craft_pdf::syntax::object::{Array, Dict, Rect as PdfRect, String as PdfString};
+use craft_pdf::syntax::page::Page;
 use kurbo::{Affine, Point, Rect, Vec2};
 
 /// The `/T` AutoCAD gives its SHX text annotations.
