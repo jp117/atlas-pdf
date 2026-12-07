@@ -388,3 +388,146 @@ fn a_file_picked_from_a_window_opens_there() {
     assert_eq!(names(h.state()), ["b.pdf"], "not in the main window");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A PDF whose pages are `widths` points wide (and 300 tall), so a test can tell them apart.
+fn pages_pdf(widths: &[u32]) -> Vec<u8> {
+    let kids: Vec<String> = (0..widths.len()).map(|i| format!("{} 0 R", i + 3)).collect();
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [{}] /Count {} >> endobj\n",
+        kids.join(" "),
+        widths.len()
+    );
+    for (i, w) in widths.iter().enumerate() {
+        pdf.push_str(&format!("{} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} 300] >> endobj\n", i + 3));
+    }
+    pdf.push_str("trailer << /Root 1 0 R >>\n%%EOF");
+    pdf.into_bytes()
+}
+
+fn widths(h: &Harness<'static, PdfCraftApp>, id: pdfcraft_engine::DocId) -> Vec<u32> {
+    h.state().session.get(id).expect("the document is open").info.pages.iter().map(|p| p.width.round() as u32).collect()
+}
+
+/// target.pdf (pages 401 and 402 points wide) in the main window and source.pdf (301, 302, 303)
+/// in a second window at its left, both with the Pages panel open. The main window's Pages
+/// panel stays clear of the second window.
+fn page_windows() -> (Harness<'static, PdfCraftApp>, pdfcraft_engine::DocId, pdfcraft_engine::DocId, WindowId) {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let ctx = egui::Context::default();
+        let mut app = crate::support::inline_app();
+        app.set_option(&ctx, "language", "en").unwrap();
+        app.set_option(&ctx, "panel", "pages").unwrap();
+        app.open_bytes(&ctx, "source.pdf", None, pages_pdf(&[301, 302, 303])).unwrap();
+        app.open_bytes(&ctx, "target.pdf", None, pages_pdf(&[401, 402])).unwrap();
+        app
+    });
+    h.run_steps(4);
+    let (source, target) = (h.state().views[0].id, h.state().views[1].id);
+    h.state_mut().queue_window_op(WindowOp::MoveTab { doc: source, from: WindowId::ROOT, to: None, at: Some(egui::pos2(200.0, 150.0)) });
+    apply_ops(&mut h);
+    h.run_steps(4);
+    let second = second_window(&h);
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(target));
+    (h, source, target, second)
+}
+
+/// The thumbnail labelled `label` whose centre lies inside (or outside) `area`.
+fn thumbnail(h: &Harness<'static, PdfCraftApp>, label: &str, area: egui::Rect, inside: bool) -> egui::Rect {
+    h.get_all_by_label(label).map(|n| n.rect()).find(|r| area.contains(r.center()) == inside).expect("the thumbnail shows")
+}
+
+/// Where window `id`, embedded in the main one, is drawn.
+fn window_area(h: &Harness<'static, PdfCraftApp>, id: WindowId) -> egui::Rect {
+    h.ctx.memory(|m| m.area_rect(egui::Id::unique(id.viewport()))).expect("the window is drawn")
+}
+
+/// Press at `from` and move to `to` in steps, pressing Escape on the way when `cancel`; the
+/// button stays down.
+fn hold_pages(h: &mut Harness<'static, PdfCraftApp>, from: egui::Pos2, to: egui::Pos2, cancel: bool) {
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    h.run_steps(1);
+    for k in 1..=10 {
+        h.event(egui::Event::PointerMoved(from.lerp(to, k as f32 / 10.0)));
+        h.run_steps(1);
+        if cancel && k == 8 {
+            escape(h);
+        }
+    }
+    h.run_steps(2);
+}
+
+/// A thumbnail dragged from a second window's Pages panel onto the main window's
+/// copies the page into the main window's document at the gap under the pointer, marked while
+/// the button is held; the document it came from keeps its pages.
+#[test]
+fn a_thumbnail_dragged_onto_another_windows_pages_panel_is_copied_there() {
+    let (mut h, source, target, second) = page_windows();
+    let area = window_area(&h, second);
+    let from = thumbnail(&h, "Page 1", area, true).center();
+    // Just above the middle of target.pdf's second thumbnail: between its two pages.
+    let to = thumbnail(&h, "Page 2", area, false).center() - egui::vec2(0.0, 10.0);
+    hold_pages(&mut h, from, to, false);
+    assert!(
+        matches!(craft::ui::runtime::drag::mark(&h.ctx), Some(craft::ui::runtime::drag::DropMark::Line { .. })),
+        "a line marks where the page goes"
+    );
+    assert_eq!(widths(&h, target), [401, 402], "nothing changes before the button comes up");
+    release(&mut h, to);
+    assert_eq!(widths(&h, target), [401, 301, 402], "source.pdf's page 1 is copied in between");
+    assert_eq!(widths(&h, source), [301, 302, 303], "source.pdf keeps its pages where they were");
+    assert_eq!(h.state().views[0].target_pages(), vec![1], "the copy is selected");
+    assert_eq!(h.state().window_of_doc(source), Some(second), "no tab moved");
+    // One Undo in target.pdf takes the copy out.
+    let ctx = h.ctx.clone();
+    h.state_mut().execute(&ctx, "edit.undo");
+    assert_eq!(widths(&h, target), [401, 402]);
+}
+
+/// A thumbnail let go on another window's page view goes in beside the page under
+/// the pointer: before it over its upper half, after it over its lower half.
+#[test]
+fn a_thumbnail_dragged_onto_another_windows_page_view_goes_beside_the_page_under_the_pointer() {
+    for (upper, expected) in [(true, [401, 301, 402]), (false, [401, 402, 301])] {
+        let (mut h, source, target, second) = page_windows();
+        let area = window_area(&h, second);
+        let from = thumbnail(&h, "Page 1", area, true).center();
+        // target.pdf's page 2, clear of the second window and its resize margin.
+        let (_, page) = h.state().views[0].visible_page_rects().into_iter().find(|(p, _)| *p == 1).expect("page 2 shows");
+        let half = if upper { egui::Rect::from_min_max(page.min, egui::pos2(page.max.x, page.center().y)) } else { page };
+        let to = egui::pos2(page.center().x, if upper { area.bottom() + 30.0 } else { page.center().y + 30.0 });
+        assert!(half.contains(to) && !area.contains(to) && h.state().views[0].viewport_rect().contains(to), "{to:?} in {half:?}");
+        hold_pages(&mut h, from, to, false);
+        release(&mut h, to);
+        assert_eq!(widths(&h, target), expected, "upper half: {upper}");
+        assert_eq!(widths(&h, source), [301, 302, 303]);
+    }
+}
+
+/// Escape while thumbnails are dragged over another window, or letting go where no
+/// target takes them, copies nothing; a drag inside one window still reorders its pages.
+#[test]
+fn escape_or_a_drop_elsewhere_copies_nothing_and_a_drag_at_home_reorders() {
+    let (mut h, source, target, second) = page_windows();
+    let area = window_area(&h, second);
+    let from = thumbnail(&h, "Page 1", area, true).center();
+    let to = thumbnail(&h, "Page 2", area, false).center() - egui::vec2(0.0, 10.0);
+    hold_pages(&mut h, from, to, true);
+    release(&mut h, to);
+    assert_eq!(widths(&h, target), [401, 402], "Escape cancelled the drag");
+    // On the main window's tab strip, which takes tabs, not pages.
+    let strip = tab_rect(&h, "target.pdf").right_center() + egui::vec2(80.0, 0.0);
+    hold_pages(&mut h, from, strip, false);
+    release(&mut h, strip);
+    assert_eq!(widths(&h, target), [401, 402], "let go where nothing takes pages");
+    assert_eq!(widths(&h, source), [301, 302, 303]);
+    // target.pdf's first thumbnail onto the lower half of its second, in its own window: moved.
+    let first = thumbnail(&h, "Page 1", area, false).center();
+    let below = thumbnail(&h, "Page 2", area, false).center() + egui::vec2(0.0, 30.0);
+    hold_pages(&mut h, first, below, false);
+    release(&mut h, below);
+    assert_eq!(widths(&h, target), [402, 401], "the main window's own drag moves its page");
+    assert_eq!(widths(&h, source), [301, 302, 303]);
+}

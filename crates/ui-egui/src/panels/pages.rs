@@ -21,7 +21,8 @@ pub(super) fn tools_menu(_app: &PdfCraftApp) -> Vec<PanelRow> {
 /// The page thumbnails. A click goes to the page; ⌘/Ctrl-click and ⇧-click pick several pages (the selection page
 /// commands and Print act on) without moving the document. The context menu offers Extract, Cut, Copy and Paste on
 /// the picked pages; dragging moves them to the gap they are dropped on.
-pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
+// Atlas fork: pub(crate) so a window drawn inside the main one shows the panel too (`atlas/windows.rs`).
+pub(crate) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let mut result = PanelResult::default();
     let Some((index, id)) = app.active_ids() else { return result };
     let modal = app.modal_open() || app.palette_open;
@@ -133,6 +134,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     // PLAN: the open menu's target is egui temp data; the panel's component memory would hold it (as `history.rs`
     // does) once pdf-chrome-w13 passes the body its `BodyCx`.
     ui.data_mut(|d| d.insert_temp(menu_id, target));
+    crate::atlas::page_drop::panel(app, ui, grid_id, output.response.rect, editable); // Atlas fork: pages from another window land here.
     result
 }
 

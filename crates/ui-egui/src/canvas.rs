@@ -1638,6 +1638,7 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     let rect = ui.available_rect_before_wrap();
     // The output is for callers that place two views (Compare); a whole tab has nothing to sync.
     let _ = document_area_at(app, index, rect, ui);
+    crate::atlas::page_drop::page_view(app, ui, index); // Atlas fork: pages from another window land here.
 }
 
 /// Draws the document tab at `index` in `rect`: its notice bars, then its pages in the page view (or the Organize

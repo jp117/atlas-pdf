@@ -14,7 +14,7 @@ mod fields;
 pub(super) mod format_text_ui;
 mod layers;
 pub(super) mod organize_panel;
-mod pages;
+pub(crate) mod pages; // Atlas fork: a window drawn inside the main one shows its Pages panel (`atlas/windows.rs`).
 mod right;
 pub(super) mod search_ui;
 pub mod side_panels;

@@ -93,10 +93,12 @@ before upstream has merged it. Carrying the tab in its own window is Atlas's
 
 ### Pages between windows
 
-Drag page thumbnails out of the Pages panel and onto the Pages panel of a document in another
-Atlas PDF window: the pages are copied in at the gap under the pointer, selected, and the window
-comes to the front. The document they came from keeps them. A drag released anywhere else outside
-its window changes nothing. One Undo in the receiving document takes the pages out again.
+Drag page thumbnails out of the Pages panel and onto another Atlas PDF window. Over its Pages
+panel the pages are copied in at the gap under the pointer; over its pages, before the page under
+the pointer (its upper half) or after it (its lower half). A line marks the place while the button
+is held. The copies are selected and the window comes to the front. The document they came from
+keeps them. Escape, or letting go anywhere else, changes nothing. One Undo in the receiving
+document takes the pages out again.
 
 The drop needs to know where each window is on screen. X11 and Windows say so; Wayland doesn't,
 so there the pages stay in their own window, and Copy and **Paste after** in the thumbnails' menu
@@ -180,7 +182,7 @@ Upstream files carry one- to three-line hooks, each marked `Atlas fork`:
   and SHX filtering;
 - `render/src/{lib,text/device,inspect/annotations}.rs` and `render/src/raster{,/pool}.rs` (the
   shared image cache);
-- `ui-egui/src/{lib,state,app,canvas,hotbar,chrome,menus,editing}.rs`,
+- `ui-egui/src/{lib,state,app,canvas,hotbar,chrome,menus,editing,panels}.rs`,
   `ui-egui/src/app/{control,keys}.rs`, `ui-egui/src/canvas/{page_input,page_cursor}.rs`,
   `ui-egui/src/control/host.rs`, `ui-egui/src/dialogs/preferences.rs` and
   `ui-egui/src/panels/{layers,right,pages}.rs`;

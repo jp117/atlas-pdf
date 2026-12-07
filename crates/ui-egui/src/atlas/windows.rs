@@ -79,6 +79,8 @@ pub(crate) const TAB_GRIP: Vec2 = vec2(90.0, 18.0);
 const EMBEDDED_SCALE: f32 = 0.6;
 /// How far below its strip a tab let go still reorders the strip instead of leaving it, in points.
 const DETACH_ZONE: f32 = 40.0;
+/// The size of the Pages panel of a window embedded in the main one, in points.
+const EMBEDDED_PAGES_SIZE: Vec2 = vec2(200.0, 320.0);
 
 /// The smallest a new window is made, in points: the main window's floor.
 fn min_size() -> Vec2 {
@@ -545,6 +547,12 @@ pub(crate) fn parked_views(app: &PdfCraftApp) -> impl Iterator<Item = &DocView> 
         .iter()
         .chain(slots)
         .flat_map(|s| s.views.iter().enumerate().filter(move |(i, v)| !s.views.iter().take(*i).any(|w| w.id == v.id)).map(|(_, v)| v))
+}
+
+/// Every tab of every parked window, a document split in two panes once for each pane.
+pub(crate) fn parked_tabs(app: &PdfCraftApp) -> impl Iterator<Item = &DocView> {
+    let slots = app.windows.slots.iter().filter_map(|w| w.state.as_ref());
+    app.windows.root.iter().chain(slots).flat_map(|s| s.views.iter())
 }
 
 /// The windows other than the current one.
@@ -1107,6 +1115,7 @@ pub(crate) fn after_main_pass(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         show_child_windows(app, &ctx);
     }
     tear_off::follow(app, &ctx);
+    super::page_drop::apply(app, &ctx);
     app.apply_window_ops(&ctx);
     let at_risk = other_windows(app).into_iter().any(|id| app.with_window(id, |a| a.first_dirty().is_some() || holds_review(a)).unwrap_or(false));
     app.windows.risk_elsewhere = at_risk;
@@ -1200,7 +1209,8 @@ fn window_logic(app: &mut PdfCraftApp, ctx: &egui::Context) {
 
 /// What a window drawn inside the main one shows (tests; egui's fallback where a backend has no
 /// windows): its tab strip, so tabs can be dragged to and from it, the active document's name,
-/// and its dialogs. The full contents would repeat the main window's fixed widget ids in one
+/// its Pages panel when that is the panel it shows, so thumbnails can be dragged out of it, and
+/// its dialogs. The full contents would repeat the main window's fixed widget ids in one
 /// viewport, which egui refuses.
 fn draw_embedded_window(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let name = app.active.and_then(|i| crate::canvas::tab_label(app, i));
@@ -1208,8 +1218,28 @@ fn draw_embedded_window(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     app.window_title = name.as_deref().map_or_else(|| brand.to_owned(), |name| format!("{name} — {brand}"));
     crate::chrome::doc_tabs::strip(app, ui, Place::Main);
     ui.label(name.unwrap_or_default());
+    if app.right() == Some(RightPanel::Pages) {
+        embedded_pages_panel(app, ui);
+    }
     ui.allocate_space(ui.available_size());
     crate::dialogs::show(app, ui);
+}
+
+/// The Pages panel of a window drawn inside the main one, in a column at its left: going to a
+/// page and the panel's edits work as in the dock.
+fn embedded_pages_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    // A room of its own, clipped: an egui window grows with what it holds, and the thumbnails
+    // take the height they need.
+    let (rect, _) = ui.allocate_exact_size(EMBEDDED_PAGES_SIZE, egui::Sense::hover());
+    let mut panel = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    panel.set_clip_rect(rect.intersect(ui.clip_rect()));
+    let result = crate::panels::pages::body(app, &mut panel);
+    if let Some(edit) = result.edit {
+        app.apply_edit(ui.ctx(), edit);
+    }
+    if let (Some(crate::panels::Nav::Page(page)), Some(view)) = (result.nav, app.active.and_then(|i| app.views.get_mut(i))) {
+        view.go_to_page(page);
+    }
 }
 
 /// The window a pick was asked from takes its answer.

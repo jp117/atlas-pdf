@@ -34,11 +34,13 @@
 //! `workflows/combine_ui/session.rs` (Combine files in the main window), `dialogs/rename_ui.rs`
 //! and `control/host.rs` (the window list).
 //!
-//! Page drops (`page_drop`) come back with their own port onto PdfCraft 0.23.2, adding its module
-//! and its state below.
+//! Page thumbnails dragged from one window's Pages panel into another window's document
+//! (`page_drop`) come in through `panels/pages.rs` (the panel's target, and its body for the
+//! windows drawn inside the main one, with `panels.rs`) and `canvas.rs` (the page view's target).
 
 mod layers_panel;
 mod menu_room;
+pub(crate) mod page_drop;
 pub(crate) mod print_routing;
 pub(crate) mod print_rules_ui;
 pub(crate) mod printer_papers;
@@ -88,6 +90,8 @@ pub(crate) struct AtlasState {
     pub(crate) tear_off: Option<tear_off::TornTab>,
     /// Windows that open maximized, taken from a maximized window.
     pub(crate) maximize: Vec<windows::WindowId>,
+    /// Pages let go over another window this frame, copied there once every window has drawn.
+    pub(crate) page_drop: Option<page_drop::PageDrop>,
 }
 
 impl AtlasState {
