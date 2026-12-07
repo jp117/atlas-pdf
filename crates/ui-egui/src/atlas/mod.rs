@@ -15,10 +15,13 @@
 //! - `app/control.rs` and `control/host.rs`: the control channel's names;
 //! - `editing.rs`: a new box stays unselected.
 //!
-//! The Layers panel, the printer rules, page drops and torn-off tabs (`layers_panel`, `print_*`,
-//! `printer_papers`, `page_drop`, `tear_off`) come back with their own ports onto PdfCraft 0.23.2,
-//! each adding its module and its state below.
+//! The Layers panel comes in through `panels/layers.rs`, whose body it replaces (`layers_panel`).
+//!
+//! The printer rules, page drops and torn-off tabs (`print_*`, `printer_papers`, `page_drop`,
+//! `tear_off`) come back with their own ports onto PdfCraft 0.23.2, each adding its module and its
+//! state below.
 
+mod layers_panel;
 mod menu_room;
 mod takeoff_panel;
 mod takeoff_tool;
@@ -41,6 +44,7 @@ use pdfcraft_engine::{DocId, Document, Edit};
 
 use crate::{PdfCraftApp, QuickTool, RightPanel};
 
+pub(crate) use layers_panel::show as layers_panel;
 pub(crate) use menu_room::menu_room;
 pub(crate) use takeoff_panel::show as takeoff_panel;
 pub(crate) use takeoff_tool::TakeoffTool;
@@ -52,6 +56,8 @@ pub(crate) struct AtlasState {
     listing: Option<(DocId, u64, Result<Listing, String>)>,
     /// The Takeoff panel's filters and editor.
     panel: takeoff_panel::PanelState,
+    /// The Layers panel's search, grouping and open groups, per document.
+    layers: std::collections::HashMap<DocId, layers_panel::ViewState>,
     /// The update check, and an installed copy's updater.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) updates: updates::UpdateState,

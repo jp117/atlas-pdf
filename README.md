@@ -183,7 +183,7 @@ Upstream files carry one- to three-line hooks, each marked `Atlas fork`:
 - `ui-egui/src/{lib,state,app,canvas,hotbar,chrome,menus,editing}.rs`,
   `ui-egui/src/app/{control,keys}.rs`, `ui-egui/src/canvas/{page_input,page_cursor}.rs`,
   `ui-egui/src/control/host.rs`, `ui-egui/src/dialogs/preferences.rs` and
-  `ui-egui/src/panels/{right,pages}.rs`;
+  `ui-egui/src/panels/{layers,right,pages}.rs`;
 - `automation/src/{lib,dispatch,tools}.rs`;
 - `xtask/src/layers.rs`.
 

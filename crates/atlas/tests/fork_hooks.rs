@@ -81,6 +81,7 @@ const HOOKS: &[(&str, usize)] = &[
     ("crates/ui-egui/src/hotbar.rs", 1),
     ("crates/ui-egui/src/lib.rs", 7),
     ("crates/ui-egui/src/menus.rs", 5),
+    ("crates/ui-egui/src/panels/layers.rs", 1),
     ("crates/ui-egui/src/panels/pages.rs", 2),
     ("crates/ui-egui/src/panels/right.rs", 1),
     ("crates/ui-egui/src/panels/side_panels.rs", 7),

@@ -69,6 +69,10 @@ impl ItemSource<usize> for Order<'_> {
 /// or off; a label of `/Order` heads the rows under it and does nothing.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let mut result = PanelResult::default();
+    // Atlas fork: layers grouped by trade or by drawing (`atlas::layers_panel`) replace this body.
+    if crate::atlas::layers_panel(app, ui) {
+        return result;
+    }
     let Some((_, id)) = app.active_ids() else { return result };
     let Some(doc) = app.session.get(id) else { return result };
     let info = &doc.info;

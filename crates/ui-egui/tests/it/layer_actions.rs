@@ -140,27 +140,36 @@ fn layer_options_reset_to_initial_visibility() {
     assert_eq!(doc.can_undo(), None, "nor is it an edit to undo");
 }
 
-/// ISO 32000-2 Table 99 `/Order`: the Layers panel shows the tree it gives, a leading text
-/// string as a label, and not the groups it leaves out, which still draw in their state. Without
-/// `/Order` it presents none.
+/// The Layers panel lists every layer under its trade, and a layer's row shows and hides it.
+///
+/// Atlas fork: this replaces PdfCraft's test of its panel drawing the `/Order` tree (ISO 32000-2
+/// Table 99). Atlas PDF's panel (`atlas::layers_panel`) groups every layer by trade or by drawing;
+/// `pdfcraft-render`'s `the_layers_panel_presents_the_order_tree` still checks the tree it is given.
 #[test]
-fn the_layers_panel_shows_the_order_tree() {
+fn the_layers_panel_lists_every_layer_under_its_trade() {
     let mut h = harness_with(fixture_with("/Order [[(Colours) 5 0 R]]"), |app| app.set_option(&egui::Context::default(), "panel", "layers").unwrap());
     h.run_steps(2);
-    let label = h.get_by_role_and_label(Role::TreeItem, "Colours").rect();
+    let trade = h.get_by_role_and_label(Role::TreeItem, "Other / CAD").rect();
     let red = h.get_by_role_and_label(Role::TreeItem, "Red").rect();
-    assert!(red.min.y > label.max.y - 1.0, "Red is listed under its label");
-    assert!(h.query_by_label("Green").is_none(), "Green isn't in /Order, so it isn't presented");
-    assert_eq!(shown(&h), layers(true, false), "but it is still a layer, in its state");
-    // Clicking the label changes nothing; clicking Red hides it.
-    h.get_by_role_and_label(Role::TreeItem, "Colours").click();
+    assert!(red.min.y > trade.max.y - 1.0, "Red is listed under its trade");
+    h.get_by_role_and_label(Role::TreeItem, "Green");
+    assert!(h.query_by_label("Colours").is_none(), "no /Order label heads the rows");
+    assert_eq!(shown(&h), layers(true, false));
+    // Clicking the trade changes no layer; clicking Red hides it.
+    h.get_by_role_and_label(Role::TreeItem, "Other / CAD").click();
     h.run_steps(2);
     assert_eq!(shown(&h), layers(true, false));
+    h.get_by_role_and_label(Role::TreeItem, "Other / CAD").click();
+    h.run_steps(2);
     h.get_by_role_and_label(Role::TreeItem, "Red").click();
     h.run_steps(3);
     assert_eq!(shown(&h), layers(false, false));
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    assert!(!doc.dirty, "showing and hiding layers doesn't change the document");
+    assert_eq!(doc.can_undo(), None, "nor is it an edit to undo");
 
     let h = harness(|app| app.set_option(&egui::Context::default(), "panel", "layers").unwrap());
-    assert!(h.query_by_label("Red").is_none() && h.query_by_label("Green").is_none(), "no /Order: none presented");
-    h.get_by_label("This document lists no layers to show.");
+    h.get_by_role_and_label(Role::TreeItem, "Red");
+    h.get_by_role_and_label(Role::TreeItem, "Green");
 }
