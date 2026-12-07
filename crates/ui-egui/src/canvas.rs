@@ -1821,6 +1821,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         },
         by_line: &by_line,
         custom_stamp,
+        // Atlas fork: the takeoff marks, read only while a takeoff tool is chosen.
+        takeoff: crate::atlas::tool_marks(&mut app.atlas, doc_id, doc, chosen),
     };
     let cx = PageBodyCx {
         doc,

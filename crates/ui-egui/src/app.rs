@@ -340,7 +340,6 @@ impl PdfCraftApp {
             fill_text_default: fill_sign::TextBorder::NONE,
             #[cfg(not(target_arch = "wasm32"))]
             update_source,
-            #[cfg(not(target_arch = "wasm32"))]
             atlas: Default::default(),
             printer_source: None,
             options_source: None,

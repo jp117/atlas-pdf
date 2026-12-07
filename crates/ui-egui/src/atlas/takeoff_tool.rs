@@ -1,125 +1,183 @@
 //! The takeoff tools: drag a box over equipment to mark it Included (green), Included w/ comments
 //! (yellow) or Excluded (red). The box is labelled with the text inside it (SHX text included), so
 //! "LP-1" or "1600A D.S.#1" comes along for free. Comments belong to the quote, not to boxes, so
-//! every box is drawn in one drag, yellow included. Clicking a box (without dragging) selects it, for Delete or a 1/2/3 re-mark.
+//! every box is drawn in one drag, yellow included. Clicking a box (without dragging) selects it,
+//! for Delete or a 1/2/3 re-mark.
+//!
+//! The tool is a page tool like Snapshot's: built each pass over the page session, with its drag in
+//! the session's `box_drag`, and its new box left in the session's `pending_edit`.
 
-use super::AtlasState;
-use crate::QuickTool;
-use crate::canvas::{DocView, PageXform};
-use crate::page_cursor::Layer;
-use crate::page_pointer::PagePointer;
-use egui::{Color32, Pos2, Rect, Stroke};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use craft::behavior::{CancelReason, Cursor, CursorIcon};
+use craft::pages::ui::PlacedPage;
+use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolContext, ToolPath, ToolPointer};
+use craft::ui::primitives::{Draw, PaintShape, StrokeWidth};
+use craft::ui::style::DataColor;
+use egui::{Color32, CornerRadius, Pos2, Rect};
 use pdfcraft_atlas::takeoff::{Mark, NewMark, Status};
-use pdfcraft_engine::{DocId, Document, Edit};
-use pdfcraft_render::text::PageText;
+use pdfcraft_engine::Edit;
+use pdfcraft_render::{DocInfo, PageText};
 
-/// A box being dragged, in the page's view space (points, y down).
-pub(crate) struct Drag {
-    doc: DocId,
-    page: usize,
-    start: [f32; 2],
-    end: [f32; 2],
-}
+use crate::canvas::page_box_drag::page_under;
+use crate::canvas::page_tools::PageToolCx;
+use crate::canvas::{PageBoxDrag, PageSession, PageXform};
+use crate::comments::CommentView;
 
-/// The smallest box, in screen pixels, that counts as a drag rather than a stray click.
+/// The smallest box, in screen points, that counts as a drag rather than a stray click.
 const MIN_BOX_PX: f32 = 6.0;
 /// The longest automatic label, in characters.
 const MAX_LABEL_CHARS: usize = 120;
 
+/// A status's colour, opaque, as the boxes on the page and the toolbar buttons show it.
 pub(crate) fn color(status: Status) -> Color32 {
     let c = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let [r, g, b] = status.color();
     Color32::from_rgb(c(r), c(g), c(b))
 }
 
-/// One page's takeoff input; called for every visible page.
-#[allow(clippy::too_many_arguments)]
-/// What one page gives the takeoff tool this frame. `free`: a press there is nobody's.
-pub(crate) struct TakeoffInput<'a> {
-    pub ui: &'a egui::Ui,
-    pub resp: &'a egui::Response,
-    pub doc: &'a Document,
-    pub xf: &'a PageXform,
-    pub ptr: &'a PagePointer,
-    pub page: usize,
-    pub free: bool,
-    pub tool: QuickTool,
-    pub author: &'a str,
+/// The takeoff tool of one pass, over the page session's drag, page text, comment selection and
+/// pending edit.
+pub(crate) struct TakeoffTool<'a> {
+    status: Status,
+    /// The document allows comments: without that, no press is the tool's.
+    allowed: bool,
+    placed: &'a [PlacedPage],
+    sizes: &'a [(f32, f32)],
+    rotation: u16,
+    info: &'a DocInfo,
+    /// The document's takeoff marks, for a click to pick from.
+    marks: &'a [Mark],
+    author: &'a str,
+    texts: &'a HashMap<usize, Arc<PageText>>,
+    drag: &'a mut PageBoxDrag,
+    comments: &'a mut CommentView,
+    edit: &'a mut Option<Edit>,
 }
 
-pub(crate) fn page(input: TakeoffInput<'_>, view: &mut DocView, state: &mut AtlasState) {
-    if let QuickTool::Takeoff(status) = input.tool {
-        draw_input(input, view, state, status);
-    }
-}
-
-fn screen(xf: &PageXform, v: [f32; 2]) -> Pos2 {
-    xf.norm_to_screen(v[0] / xf.pw, v[1] / xf.ph)
-}
-
-fn draw_input(input: TakeoffInput<'_>, view: &mut DocView, state: &mut AtlasState, status: Status) {
-    let TakeoffInput { ui, resp, doc, xf, ptr, page, free, author, .. } = input;
-    let Some(info) = doc.info.pages.get(page) else { return };
-    // The pointer, while it is on this page and the pages have it.
-    let pointer = ptr.within(xf.rect);
-    if !doc.allows_annotation() {
-        if pointer.is_some() {
-            view.cursor.claim(Layer::ToolArea, egui::CursorIcon::NotAllowed);
+impl<'a> TakeoffTool<'a> {
+    /// The tool drawing `status` boxes this pass.
+    pub(crate) fn new(status: Status, cx: &PageToolCx<'a>, session: &'a mut PageSession) -> Self {
+        let PageSession { box_drag, texts, comments, pending_edit, .. } = session;
+        TakeoffTool {
+            status,
+            allowed: cx.allowed,
+            placed: cx.pages,
+            sizes: cx.sizes,
+            rotation: cx.rotation,
+            info: cx.info,
+            marks: cx.takeoff,
+            author: cx.author,
+            texts,
+            drag: box_drag,
+            comments,
+            edit: pending_edit,
         }
-        return;
     }
-    let id = view.id;
-    // The box under the pointer, if any: a click selects it.
-    let hit = pointer.and_then(|p| {
-        let (vx, vy) = xf.screen_to_view(p);
-        let [x, y] = info.view_to_user(vx, vy);
-        let marks = state.listing(id, doc).map(|l| l.marks.as_slice()).unwrap_or_default();
-        mark_at(marks, page, f64::from(x), f64::from(y))
-    });
-    if pointer.is_some() {
-        let dragging = state.drag.as_ref().is_some_and(|d| d.doc == id && d.page == page);
-        let cursor = if hit.is_some() && !dragging { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Crosshair };
-        view.cursor.claim(Layer::ToolArea, cursor);
+
+    fn xform(&self, placed: &PlacedPage) -> PageXform {
+        PageXform::of(placed, self.rotation, self.sizes.get(placed.page).copied().unwrap_or_default())
     }
-    if free && resp.clicked() && pointer.is_some() {
-        view.comments.selected = hit.map(|index| (page, index));
+
+    /// The page under `at` and the user-space point there.
+    fn user_point(&self, at: Pos2) -> Option<(usize, [f64; 2])> {
+        let placed = page_under(self.placed, at)?;
+        let (vx, vy) = self.xform(placed).screen_to_view(at);
+        let [x, y] = self.info.pages.get(placed.page)?.view_to_user(vx, vy);
+        Some((placed.page, [f64::from(x), f64::from(y)]))
     }
-    if free
-        && resp.drag_started_by(egui::PointerButton::Primary)
-        && let Some(origin) = ptr.origin.filter(|p| xf.rect.contains(*p))
-    {
-        let (x, y) = xf.screen_to_view(origin);
-        state.drag = Some(Drag { doc: id, page, start: [x, y], end: [x, y] });
+
+    /// The takeoff mark under `at`, as (page, `/Annots` index).
+    fn mark_under(&self, at: Pos2) -> Option<(usize, usize)> {
+        let (page, [x, y]) = self.user_point(at)?;
+        mark_at(self.marks, page, x, y).map(|index| (page, index))
     }
-    let ours = |d: &Drag| d.doc == id && d.page == page;
-    // A press Escape cancelled never reports its release: the box goes with the button.
-    if !ptr.primary_down && !resp.drag_stopped() {
-        state.drag.take_if(|d| ours(d));
+
+    /// The new mark for the box `rect` (screen points) on `placed`.
+    fn new_mark(&self, placed: &PlacedPage, rect: Rect) -> Option<NewMark> {
+        let xf = self.xform(placed);
+        let (a, b) = (xf.screen_to_view(rect.left_top()), xf.screen_to_view(rect.right_bottom()));
+        let boxed = [a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)];
+        let info = self.info.pages.get(placed.page)?;
+        let (a, b) = (info.view_to_user(boxed[0], boxed[1]), info.view_to_user(boxed[2], boxed[3]));
+        let rect = [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))];
+        let label = self.texts.get(&placed.page).map(|text| label_inside(text, boxed)).unwrap_or_default();
+        Some(NewMark { page: placed.page, rect, status: self.status, label, comment: String::new(), author: self.author.to_owned() })
     }
-    if let Some(d) = state.drag.as_mut().filter(|d| ours(d)) {
-        if let Some(p) = ptr.pos {
-            let (x, y) = xf.screen_to_view(xf.rect.clamp(p));
-            d.end = [x, y];
+}
+
+impl CanvasTool for TakeoffTool<'_> {
+    fn press(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) -> ToolAction {
+        if !self.allowed {
+            return ToolAction::Ignored;
         }
-        let r = Rect::from_two_pos(screen(xf, d.start), screen(xf, d.end));
-        ui.painter().rect_filled(r, 0.0, color(status).gamma_multiply(0.12));
-        ui.painter().rect_stroke(r, 0.0, Stroke::new(2.0, color(status)), egui::StrokeKind::Middle);
+        match page_under(self.placed, pointer.pos) {
+            Some(placed) if self.drag.press(placed, pointer.pos) => ToolAction::Claimed,
+            _ => ToolAction::Ignored,
+        }
     }
-    if !resp.drag_stopped() {
-        return;
+
+    fn drag(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
+        self.drag.drag(pointer.pos);
     }
-    let Some(d) = state.drag.take_if(|d| ours(d)) else { return };
-    let r = Rect::from_two_pos(screen(xf, d.start), screen(xf, d.end));
-    if r.width() < MIN_BOX_PX || r.height() < MIN_BOX_PX {
-        return;
+
+    fn release(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
+        self.drag.drag(pointer.pos);
+        let Some((bounds, dragged)) = self.drag.current() else { return };
+        let Some(placed) = self.placed.iter().find(|p| p.rect == bounds) else {
+            self.drag.cancel();
+            return;
+        };
+        match self.drag.release(MIN_BOX_PX) {
+            Some((_, rect)) => {
+                if let Some(mark) = self.new_mark(placed, rect) {
+                    *self.edit = Some(Edit::AddTakeoffMark(mark));
+                }
+            }
+            // A click, not a thin drag: it selects the box under it, or nothing.
+            None if dragged.width() < MIN_BOX_PX && dragged.height() < MIN_BOX_PX => {
+                let hit = self.mark_under(pointer.pos);
+                self.comments.select(hit);
+            }
+            None => {}
+        }
     }
-    let boxed = [d.start[0].min(d.end[0]), d.start[1].min(d.end[1]), d.start[0].max(d.end[0]), d.start[1].max(d.end[1])];
-    let a = info.view_to_user(boxed[0], boxed[1]);
-    let b = info.view_to_user(boxed[2], boxed[3]);
-    let rect = [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))];
-    let label = view.page_text(page).map(|t| label_inside(&t, boxed)).unwrap_or_default();
-    let mark = NewMark { page, rect, status, label, comment: String::new(), author: author.to_owned() };
-    view.pending_edit = Some(Edit::AddTakeoffMark(mark));
+
+    fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
+        self.drag.cancel();
+    }
+
+    fn paint(&self, draw: &Draw<'_>, _cx: &ToolContext<'_>) {
+        let Some((_, rect)) = self.drag.current() else { return };
+        let shape = PaintShape::Rect(rect, CornerRadius::ZERO);
+        draw.data_fill(&shape, DataColor::new(color(self.status).gamma_multiply(0.12)));
+        draw.stroke(&shape, StrokeWidth::Medium, DataColor::new(color(self.status)));
+    }
+
+    fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
+        let Some(at) = cx.pointer.map(|p| p.pos).filter(|at| page_under(self.placed, *at).is_some()) else {
+            return Cursor::System(CursorIcon::Default);
+        };
+        let icon = if !self.allowed {
+            CursorIcon::NotAllowed
+        } else if !self.drag.is_active() && self.mark_under(at).is_some() {
+            CursorIcon::PointingHand
+        } else {
+            CursorIcon::Crosshair
+        };
+        Cursor::System(icon)
+    }
+
+    fn access(&self, _cx: &ToolContext<'_>) -> Option<ToolAccess> {
+        let (_, rect) = self.drag.current()?;
+        let name = format!("{} box", self.status.label());
+        Some(ToolAccess::new(name).value(format!("{:.0} x {:.0} px", rect.width(), rect.height())))
+    }
+
+    fn command_form(&self) -> ToolPath {
+        ToolPath::Command("the takeoff_add automation tool")
+    }
 }
 
 /// The `/Annots` index of the takeoff mark on `page` under the user-space point (x, y): the

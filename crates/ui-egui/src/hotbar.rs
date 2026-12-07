@@ -331,6 +331,8 @@ fn footer_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
         QuickTool::Comment(tool) => comment_controls(ui, app, tool),
         _ => {}
     }
+    // Atlas fork: the takeoff tools' box buttons.
+    crate::atlas::quick_bar_tools(ui, app);
 }
 
 /// The colour of new Fill & Sign text, and of the selected text.

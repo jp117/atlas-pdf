@@ -113,6 +113,8 @@ pub(crate) struct PageToolCx<'a> {
     pub(crate) by_line: &'a str,
     /// The custom stamp chosen, and the line filled in for it (#1741).
     pub(crate) custom_stamp: Option<(&'a CustomStamp, Option<&'a str>)>,
+    /// Atlas fork: the takeoff marks a takeoff tool's click picks from (`atlas::tool_marks`).
+    pub(crate) takeoff: &'a [pdfcraft_atlas::takeoff::Mark],
 }
 
 impl<'a> PageToolCx<'a> {
@@ -234,7 +236,9 @@ pub(crate) fn tool_selects_text(tool: QuickTool, preparing: bool) -> bool {
         | QuickTool::Link
         | QuickTool::SignArea { .. }
         | QuickTool::MarqueeZoom
-        | QuickTool::Snapshot => false,
+        | QuickTool::Snapshot
+        // Atlas fork: a takeoff box is drawn, not selected from text.
+        | QuickTool::Takeoff(_) => false,
     }
 }
 
@@ -420,6 +424,8 @@ pub(crate) fn page_tool<'a>(
         QuickTool::Link => Arm::Area(Box::new(LinkTool::new(session, cx.pages, cx.info, *press))),
         QuickTool::SignArea { certify } => Arm::SignArea(SignAreaTool::new(certify, &mut session.box_drag, cx.pages, cx.rotation, cx.info)),
         QuickTool::Snapshot => Arm::Snapshot(SnapshotTool::new(&mut session.box_drag, cx.pages, cx.rotation, size)),
+        // Atlas fork: the takeoff tools.
+        QuickTool::Takeoff(status) => Arm::Area(Box::new(crate::atlas::TakeoffTool::new(status, &cx, session))),
     };
     PageTool {
         arm,

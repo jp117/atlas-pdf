@@ -46,10 +46,14 @@ impl ItemSource<usize> for ModeTabs {}
 pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let hidden = app.hidden_interface();
     let menus = app.native_menu.is_none() && !hidden.menubar;
+    // Atlas fork: offer the menus only the room the current mode and the search leave, so titles fold into "…".
+    let menu_room = crate::atlas::menu_room(ui, tl!(MODES[MODES.iter().position(|(mode, _)| app.left_open() && *mode == app.mode).unwrap_or(0)].1));
     Row::new().show(ui, |ui, _| {
         if menus {
             // The mode bar insets its controls by the control pad. Give the menu titles the same inset.
-            Row::new().pad(Pad::Control).show(ui, |ui, _| app.menu_bar_ui(ui));
+            ui.allocate_ui(egui::vec2(menu_room, ui.available_height()), |ui| {
+                Row::new().pad(Pad::Control).show(ui, |ui, _| app.menu_bar_ui(ui));
+            });
         }
         // Production replaces the search field with its icon when the field cannot keep its minimum width.
         let compact_search = ui.available_width() < 140.0 + 116.0;

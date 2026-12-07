@@ -91,6 +91,10 @@ impl PdfCraftApp {
         if id == crate::viewer_prefs::TOGGLE && self.ocr_verify.open {
             return;
         }
+        // Atlas fork: the Atlas menu's commands and the takeoff tools' keys.
+        if crate::atlas::run_command(self, fired) {
+            return;
+        }
         if self.run_catalog_command(ctx, fired) {
             return;
         }

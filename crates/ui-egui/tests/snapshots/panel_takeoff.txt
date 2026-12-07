@@ -1,12 +1,19 @@
-Label = "Takeoff"
-Button "Close" [off]
-Button "■ Included  0" [off]
-Button "■ Included w/ comments  0" [off]
-Button "■ Excluded  0" [off]
-Label = "Drag a box over equipment; click a box to select it. 1, 2, 3 re-mark the selected box (or pick the tool when none is selected); Delete removes it."
-CheckBox "Included" [on]
-CheckBox "Included w/ comments" [on]
-CheckBox "Excluded" [on]
-CheckBox "This page only" [off]
-Label = "No takeoff marks yet."
-Button "Export takeoff as CSV…" [disabled]
+TabPanel "Takeoff"
+  Button "Move tab group"
+  Label "Takeoff"
+  Button "Close Takeoff"
+  Group
+    Button "Included  0"
+    Button "Included w/ comments  0"
+    Button "Excluded  0"
+    Label "Drag a box over equipment; click a box to select it. 1, 2, 3 re-mark the selected box (or pick the tool when none is selected); Delete removes it."
+    Label "Show Included"
+    CheckBox "Show Included" [on]
+    Label "Show Included w/ comments"
+    CheckBox "Show Included w/ comments" [on]
+    Label "Show Excluded"
+    CheckBox "Show Excluded" [on]
+    Label "This page only"
+    CheckBox "This page only" [off]
+    Label "No takeoff marks yet."
+    Button "Export takeoff as CSV…" [disabled]

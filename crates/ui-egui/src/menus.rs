@@ -65,6 +65,8 @@ pub(crate) const PANELS: &[(RightPanel, &str, &str)] = &[
     (RightPanel::Tags, "tags", "Tags"),
     (RightPanel::Search, "search", "Search"),
     (RightPanel::Compare, "compare", "Compare"),
+    // Atlas fork: the Takeoff panel, so `view.panel` and the rail's button open it.
+    (RightPanel::Takeoff, "takeoff", "Takeoff"),
 ];
 
 /// The English titles of the menus and submenus, for the bar's mnemonics in languages whose
@@ -419,6 +421,8 @@ impl PdfCraftApp {
             Menu::new(tl!("View"), view).role(MenuRole::View),
             Menu::new(tl!("Sign"), sign),
             Menu::new(tl!("Window"), window).role(MenuRole::Window),
+            // Atlas fork: the takeoff tools.
+            crate::atlas::menu(),
             Menu::new(tl!("Help"), help).role(MenuRole::Help),
         ])
         .documents(self.menu_documents());
@@ -636,7 +640,12 @@ mod tests {
         for it in items {
             let id = it.command.id.as_str();
             assert!(
-                commands::command(id).is_some() || extra(id).is_some() || [PANEL, DOCUMENT].contains(&id) || Builtin::of(&it.command).is_some(),
+                commands::command(id).is_some()
+                    || extra(id).is_some()
+                    || [PANEL, DOCUMENT].contains(&id)
+                    || Builtin::of(&it.command).is_some()
+                    // Atlas fork: the Atlas menu's own commands.
+                    || crate::atlas::is_menu_command(id),
                 "{id} runs something"
             );
         }

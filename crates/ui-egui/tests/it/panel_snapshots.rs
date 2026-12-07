@@ -165,8 +165,10 @@ fn check(h: &Harness<'static, PdfCraftApp>, name: &str, label: &'static str) -> 
 }
 
 /// Every panel, in the order of the rail.
-const ALL: [RightPanel; 11] = [
+const ALL: [RightPanel; 12] = [
     RightPanel::Comments,
+    // Atlas fork.
+    RightPanel::Takeoff,
     RightPanel::Bookmarks,
     RightPanel::Pages,
     RightPanel::Fields,
@@ -191,6 +193,8 @@ fn open(p: RightPanel) -> (Harness<'static, PdfCraftApp>, &'static str) {
         RightPanel::Attachments => "attachments",
         RightPanel::Signatures => "signatures",
         RightPanel::Tags => "tags",
+        // Atlas fork.
+        RightPanel::Takeoff => "takeoff",
         RightPanel::Accessibility => {
             let mut h = harness("none");
             assert!(h.execute("a11y.check"));
@@ -258,6 +262,8 @@ fn every_panel_matches_its_snapshot() {
             RightPanel::Tags => "Tags",
             RightPanel::Search => "Search",
             RightPanel::Compare => "Compare",
+            // Atlas fork.
+            RightPanel::Takeoff => "Takeoff",
         };
         if let Err(e) = check(&h, name, label) {
             failures.push(e);

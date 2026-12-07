@@ -80,6 +80,8 @@ impl PdfCraftApp {
                     "tags" => Some(RightPanel::Tags),
                     "search" => Some(RightPanel::Search),
                     "compare" => Some(RightPanel::Compare),
+                    // Atlas fork: the Takeoff panel.
+                    "takeoff" => Some(RightPanel::Takeoff),
                     "none" => None,
                     other => return Err(format!("unknown panel {other}")),
                 };
@@ -368,6 +370,10 @@ impl PdfCraftApp {
                             fill_sign::FillTool::from_command(&format!("sign.fill.{}", &fill[5..])).ok_or_else(|| format!("unknown tool {fill}"))?;
                         self.fill_tool = tool;
                         QuickTool::Fill(tool)
+                    }
+                    // Atlas fork: the takeoff tools, `takeoff-<status>`.
+                    takeoff if takeoff.starts_with("takeoff-") => {
+                        crate::atlas::tool_from_name(takeoff).ok_or_else(|| format!("unknown tool {takeoff}"))?
                     }
                     other => {
                         let t = comments::CommentTool::from_command(&format!("comment.{other}")).ok_or_else(|| format!("unknown tool {other}"))?;

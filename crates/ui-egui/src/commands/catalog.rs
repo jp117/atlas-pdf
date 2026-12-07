@@ -103,6 +103,8 @@ pub(crate) fn catalog(mac: bool) -> Result<AppCatalog, CommandDefError> {
         }
         push(def, Vec::new());
     }
+    // Atlas fork: the Atlas menu's commands, with the takeoff tools' 1, 2 and 3 keys.
+    crate::atlas::command_defs().into_iter().for_each(|(def, chords)| push(def, chords));
     // The platform catalogs have different bindings, so switching between them rebuilds the keymap.
     AppCatalog::new(defs, u64::from(mac))
 }
@@ -148,6 +150,8 @@ pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> Comma
     commands.extend((0..app.recent.len()).map(|index| CommandRef::with_params("file.open_recent", serde_json::json!({ "index": index }))));
     commands.extend((0..app.views.len()).map(|index| CommandRef::with_params(DOCUMENT, serde_json::json!({ "index": index }))));
     commands.extend(PANELS.iter().map(|(_, name, _)| CommandRef::with_params(PANEL, serde_json::json!({ "panel": name }))));
+    // Atlas fork: the Atlas menu's commands.
+    commands.extend(crate::atlas::commands());
     let mut states = CommandStates::new();
     for command in commands {
         let state = state_of(app, ctx, &command, gated);
@@ -160,6 +164,10 @@ pub(crate) fn command_input(app: &mut PdfCraftApp, ctx: &egui::Context) -> Comma
 }
 
 fn state_of(app: &PdfCraftApp, ctx: &egui::Context, command: &CommandRef, gated: bool) -> CommandState {
+    // Atlas fork: the Atlas menu's commands.
+    if let Some(state) = crate::atlas::command_state(app, command) {
+        return state;
+    }
     let enabled = enabled(app, ctx, command);
     // L-72: on a control whose label shows whole, the tooltip is the hint alone (with the chord), as production's.
     let mut state = CommandState::new().enabled(enabled).hint_alone(true);

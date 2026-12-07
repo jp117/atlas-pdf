@@ -95,6 +95,8 @@ fn select_after_edit(
                 view.session.comments.open_editor(a.page, n, String::new());
             }
         }
+        // Atlas fork: a new takeoff box stays unselected, so the next drag draws.
+        Edit::AddTakeoffMark(_) => view.session.comments.clear_selection(),
         // Markup on a text selection across pages (marked so when it was made,
         // [`crate::DocView::selection_marks_edit`]; other batches of comments, such as Redact's
         // page range or search, are not) is followed up as one markup is: on the page the

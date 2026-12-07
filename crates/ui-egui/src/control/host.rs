@@ -136,6 +136,8 @@ impl crate::PdfCraftApp {
                 crate::QuickTool::Fill(f) => format!("fill-{}", f.command().trim_start_matches("sign.fill.")),
                 crate::QuickTool::Field(f) => format!("field-{}", f.command().trim_start_matches("form.add.")),
                 crate::QuickTool::Comment(t) => t.command().trim_start_matches("comment.").to_string(),
+                // Atlas fork: the takeoff tools.
+                crate::QuickTool::Takeoff(status) => crate::atlas::tool_name(status),
             },
             "home": self.active.is_none(),
             "mode": format!("{:?}", self.mode),

@@ -54,6 +54,8 @@ pub enum RightPanel {
     Search,
     /// Compare files: the differences.
     Compare,
+    /// Atlas fork: the takeoff marks, their totals and the CSV export.
+    Takeoff,
 }
 
 /// Quick-action bar tools (the vertical floating strip).
@@ -95,6 +97,8 @@ pub enum QuickTool {
     /// Edit ▸ Column Select: drag a rectangle to select only the text inside it (#740). The
     /// Select tool does the same while Alt/Option is held at the start of a drag.
     ColumnSelect,
+    /// Atlas fork: drag a takeoff box of this status; a click selects a box.
+    Takeoff(pdfcraft_atlas::takeoff::Status),
 }
 
 /// Delete pages: the document and pages (0-based) the confirmation would delete, and the

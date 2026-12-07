@@ -62,11 +62,15 @@ pub enum PanelId {
     Search,
     /// [`RightPanel::Compare`].
     Compare,
+    /// Atlas fork: [`RightPanel::Takeoff`].
+    Takeoff,
 }
 
 /// The side panels, in the order the rail lists them.
-const SIDE: [PanelId; 11] = [
+const SIDE: [PanelId; 12] = [
     PanelId::Comments,
+    // Atlas fork: the Takeoff panel, after Comments (Tags stays the rail's last button).
+    PanelId::Takeoff,
     PanelId::Bookmarks,
     PanelId::Pages,
     PanelId::Fields,
@@ -97,6 +101,8 @@ impl PanelId {
             Self::Tags => "tags",
             Self::Search => "search",
             Self::Compare => "compare",
+            // Atlas fork.
+            Self::Takeoff => "takeoff",
         }
     }
 
@@ -119,6 +125,8 @@ impl PanelId {
             Self::Tags => RightPanel::Tags,
             Self::Search => RightPanel::Search,
             Self::Compare => RightPanel::Compare,
+            // Atlas fork.
+            Self::Takeoff => RightPanel::Takeoff,
             Self::Tools | Self::Toolbar | Self::Document => return None,
         })
     }
@@ -139,6 +147,8 @@ impl From<RightPanel> for PanelId {
             RightPanel::Tags => Self::Tags,
             RightPanel::Search => Self::Search,
             RightPanel::Compare => Self::Compare,
+            // Atlas fork.
+            RightPanel::Takeoff => Self::Takeoff,
         }
     }
 }
@@ -332,6 +342,8 @@ fn side_label(panel: RightPanel) -> String {
         RightPanel::Tags => "Tags",
         RightPanel::Search => "Search",
         RightPanel::Compare => "Compare",
+        // Atlas fork.
+        RightPanel::Takeoff => "Takeoff",
     };
     crate::i18n::t(title).to_owned()
 }
@@ -350,6 +362,8 @@ fn side_icon(panel: RightPanel) -> &'static str {
         RightPanel::Tags => "tag",
         RightPanel::Search => "search",
         RightPanel::Compare => "git-compare",
+        // Atlas fork.
+        RightPanel::Takeoff => "list-checks",
     }
 }
 

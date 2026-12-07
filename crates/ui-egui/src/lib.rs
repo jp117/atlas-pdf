@@ -51,8 +51,7 @@ mod editing;
 mod home;
 mod hotbar;
 mod panels;
-// Atlas fork: Atlas PDF's own code (its updater; the rest comes back with its ports).
-#[cfg(not(target_arch = "wasm32"))]
+// Atlas fork: Atlas PDF's own code (the takeoff tools and panel, and the desktop updater).
 mod atlas;
 pub mod panes;
 pub mod tab_group;
@@ -394,8 +393,7 @@ pub struct PdfCraftApp {
     /// in place of craft-update, which updates to PdfCraft's releases.
     #[cfg(not(target_arch = "wasm32"))]
     pub update_source: Option<UpdateSource>,
-    /// Atlas fork: Atlas PDF's state (the update check, and an installed copy's updater).
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Atlas fork: Atlas PDF's state (the takeoff, the update check and an installed copy's updater).
     pub(crate) atlas: atlas::AtlasState,
     /// Lists the Print dialog's printers in the background (the desktop app sets it; see
     /// [`PrinterSource`]).
