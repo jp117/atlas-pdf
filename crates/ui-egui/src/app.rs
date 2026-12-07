@@ -341,6 +341,7 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             update_source,
             atlas: Default::default(),
+            windows: Default::default(), // Atlas fork: the main window alone, to begin with.
             printer_source: None,
             options_source: None,
             default_paper_source: None,
@@ -707,7 +708,8 @@ impl PdfCraftApp {
 impl eframe::App for PdfCraftApp {
     /// The runtime's fired commands and this frame's root values, before egui reads the input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        self.prepare_raw_input(ctx, raw);
+        // Atlas fork: the commands fired since the last frame run in the window with the focus (`atlas/windows.rs`).
+        self.in_window(self.focused_window(), |app| app.prepare_raw_input(ctx, raw));
     }
 
     /// The preferences go to the settings store, which writes them when they changed.
@@ -755,6 +757,7 @@ impl eframe::App for PdfCraftApp {
         }
         let ctx = ui.ctx().clone();
         self.guarded_frame(&ctx, |app| app.ui_unguarded(ui));
+        crate::windows::after_main_pass(self, ui); // Atlas fork: the other windows' passes, then their changes.
         self.end_ui();
         if !self.frame_panicked
             && let Some(start) = self.startup_time.take()
@@ -806,7 +809,8 @@ impl PdfCraftApp {
             self.handle_js(ctx, id, out);
         }
         self.script_tick(ctx);
-        self.control_logic(ctx);
+        // Atlas fork: the control channel acts on the window with the focus (`atlas/windows.rs`).
+        self.in_window(self.focused_window(), |app| app.control_logic(ctx));
         self.autosave_tick(ctx, web_time::Instant::now());
         // Reload documents whose files a build rewrote (#431).
         #[cfg(not(target_arch = "wasm32"))]
@@ -855,8 +859,14 @@ impl PdfCraftApp {
             workflows::ocr_verify::with_state(self, workflows::ocr_verify::OcrVerify::poll_models);
         }
         self.reopen_returned_rename(ctx);
-        self.settle_presign(ctx);
+        crate::windows::settle_presign(self, ctx); // Atlas fork: in its document's window.
         self.sync_titles(ctx);
+    }
+
+    /// Atlas fork: another window's drawing (`atlas/windows.rs`), the main window's with that window's state in place.
+    pub(crate) fn window_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.guarded_frame(&ctx, |app| app.ui_unguarded(ui));
     }
 
     fn ui_unguarded(&mut self, ui: &mut egui::Ui) {

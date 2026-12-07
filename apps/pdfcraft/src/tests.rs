@@ -528,6 +528,13 @@ fn linux_display_gpus_reads_connected_connectors() -> std::io::Result<()> {
     Ok(())
 }
 
+/// Atlas fork: a tab dragged into a window of its own belongs to the same app: docks group it
+/// with the first window and the launcher.
+#[test]
+fn torn_off_windows_carry_the_app_id() {
+    assert_eq!(pdfcraft_ui_egui::windows::APP_ID, super::APP_ID);
+}
+
 /// X11 startup notification and docks match a window to its launcher by `StartupWMClass`,
 /// so it has to be the class the window carries: the app id, on Wayland and X11 alike.
 /// Atlas fork: the launcher entry Atlas ships is the one the AppImage writes, not PdfCraft's.

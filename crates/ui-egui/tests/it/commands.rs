@@ -235,6 +235,13 @@ fn every_registered_command_is_implemented() {
                 assert!(app.views[0].view_history(false));
             }
         }
+        // Atlas fork: merging windows needs a second one, the document's tab in a window of its own (`atlas/windows.rs`).
+        if spec.id == "window.merge_all" {
+            let doc = app.views[0].id;
+            app.queue_window_op(pdfcraft_ui_egui::WindowOp::MoveTab { doc, from: pdfcraft_ui_egui::WindowId::ROOT, to: None, at: None });
+            app.apply_window_ops(&egui::Context::default());
+            assert_eq!(app.window_count(), 2);
+        }
         assert!(app.execute(&egui::Context::default(), spec.id), "{} is registered but not implemented (or wrongly disabled)", spec.id);
     }
 }

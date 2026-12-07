@@ -105,7 +105,8 @@ impl PdfCraftApp {
     /// Opens Rename again with the name that was typed, once a save that was to precede the
     /// rename has come to nothing. Called every frame; waits while another dialog is open.
     pub(crate) fn reopen_returned_rename(&mut self, ctx: &egui::Context) {
-        if self.modal_open() {
+        // Atlas fork: the window showing the document takes it, in its own pass (`atlas/windows.rs`).
+        if crate::windows::rename_belongs_elsewhere(self) || self.modal_open() {
             return;
         }
         let Some(draft) = self.rename_returned.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { return };

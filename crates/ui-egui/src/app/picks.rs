@@ -46,6 +46,7 @@ impl PdfCraftApp {
     ) -> PickId {
         let id = self.host.files().pick(request);
         self.picks.waiting.insert(id, (target, Box::new(then)));
+        crate::windows::note_pick(self, id); // Atlas fork: the answer goes to this window (`atlas/windows.rs`).
         id
     }
 
@@ -77,14 +78,18 @@ impl PdfCraftApp {
                 self.notify_fmt("Couldn't show the file picker: {e}", &[("e", cause.as_str())]);
             }
             let chosen = matches!(picked, Picked::Paths(_) | Picked::Contents(_));
-            if chosen && !self.still_pick_target(target) {
-                continue;
-            }
-            // Last-resort guard (AGENTS.md §4), as for commands: this work runs on behalf of the
-            // command that asked, and a panic in it must not take the app down.
-            if let Err(m) = pdfcraft_engine::guard(|| then(self, ctx, picked)) {
-                self.notify_fmt("That didn't work: an internal error stopped it ({m}).", &[("m", m.as_str())]);
-            }
+            // Atlas fork: the answer runs in the window that asked (`atlas/windows.rs`).
+            let window = crate::windows::pick_window(self, id);
+            self.in_window(window, |app| {
+                if chosen && !app.still_pick_target(target) {
+                    return;
+                }
+                // Last-resort guard (AGENTS.md §4), as for commands: this work runs on behalf of the
+                // command that asked, and a panic in it must not take the app down.
+                if let Err(m) = pdfcraft_engine::guard(|| then(app, ctx, picked)) {
+                    app.notify_fmt("That didn't work: an internal error stopped it ({m}).", &[("m", m.as_str())]);
+                }
+            });
         }
     }
 

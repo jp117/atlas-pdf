@@ -126,6 +126,10 @@ pub(crate) fn post_queued(app: &mut PdfCraftApp, ctx: &egui::Context) {
         app.notices.post(ctx, &notice, &[]);
         posted.push(notice);
     }
+    // Atlas fork: job progress shows in the main window, whose cards keep it (`atlas/windows.rs`).
+    if !crate::windows::in_main(app) {
+        return;
+    }
     for request in std::mem::take(&mut app.progress_requests) {
         apply(app, ctx, request);
     }

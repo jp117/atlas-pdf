@@ -694,6 +694,8 @@ fn app_creator<'a>(
         startup_stage(startup_time, "initializing application and recovery");
         let mut app = PdfCraftApp::with_intake(&cc.egui_ctx, intake);
         app.requires_native_frame = requires_native_frame;
+        // Atlas fork: the windows a tab is dragged out into carry the same icon.
+        app.set_window_icon(eframe::icon_data::from_png_bytes(app_icon_png()).ok().map(std::sync::Arc::new));
         #[cfg(target_os = "linux")]
         if let Some(window) = cc.winit_window() {
             use raw_window_handle::{HasDisplayHandle as _, RawDisplayHandle};

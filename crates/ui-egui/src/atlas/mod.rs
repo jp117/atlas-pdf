@@ -22,8 +22,20 @@
 //! (`print_ui/draft.rs`), the print tasks (`workflows/print_ui.rs`), the saved settings
 //! (`app/settings.rs`, `app/prefs.rs`) and the Preferences pages (`dialogs/preferences.rs`).
 //!
-//! Page drops and torn-off tabs (`page_drop`, `tear_off`) come back with their own ports onto
-//! PdfCraft 0.23.2, each adding its module and its state below.
+//! Document tabs across several windows (`windows`, with the tear-off in `tear_off`) come in
+//! through `lib.rs` (the app's `windows` field and the re-exports), `app.rs` (each window's pass
+//! after the main window's, the raw input and control channel in the focused window),
+//! `chrome.rs` (each window's shell key), `chrome/doc_tabs.rs` (the strip's tear-off, drops from
+//! other windows and the tab menu's window rows), `commands.rs` and `menus.rs` (the Window
+//! menu), `editing/close.rs` (quitting and closing a window ask about every window),
+//! `app/files.rs` and `app/picks.rs` (a file picked from a window opens there), `app/reload.rs`,
+//! `persist/last_session.rs` and `persist/recovery.rs` (every window's documents), `app/prefs.rs`
+//! (the reading colours), `notices.rs` (job progress in the main window),
+//! `workflows/combine_ui/session.rs` (Combine files in the main window), `dialogs/rename_ui.rs`
+//! and `control/host.rs` (the window list).
+//!
+//! Page drops (`page_drop`) come back with their own port onto PdfCraft 0.23.2, adding its module
+//! and its state below.
 
 mod layers_panel;
 mod menu_room;
@@ -32,8 +44,10 @@ pub(crate) mod print_rules_ui;
 pub(crate) mod printer_papers;
 mod takeoff_panel;
 mod takeoff_tool;
+pub(crate) mod tear_off;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod updates;
+pub mod windows;
 
 use craft::behavior::IconId;
 use craft::keymap::{Key, Mods};
@@ -70,6 +84,10 @@ pub(crate) struct AtlasState {
     /// The update check, and an installed copy's updater.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) updates: updates::UpdateState,
+    /// The tab carried in a window of its own while the button is held.
+    pub(crate) tear_off: Option<tear_off::TornTab>,
+    /// Windows that open maximized, taken from a maximized window.
+    pub(crate) maximize: Vec<windows::WindowId>,
 }
 
 impl AtlasState {

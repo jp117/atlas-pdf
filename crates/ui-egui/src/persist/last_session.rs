@@ -16,6 +16,7 @@ impl PdfCraftApp {
             let path = |v: &crate::DocView| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(session::absolute);
             let documents = self
                 .first_views()
+                .chain(crate::windows::parked_views(self)) // Atlas fork: every window's documents (`atlas/windows.rs`).
                 .filter_map(|v| Some(SessionDocument { path: path(v)?, window: None, view: serde_json::json!({ "page": v.current() }) }))
                 .take(MAX_DOCUMENTS)
                 .collect();

@@ -17,6 +17,10 @@ use craft::ui::patterns::form_dialogs::Secret;
 impl PdfCraftApp {
     /// Show the Combine files tab (File ▸ Combine files…), opening it if needed.
     pub fn open_combine_tab(&mut self) {
+        // Atlas fork: Combine files is the main window's (`atlas/windows.rs`).
+        if crate::windows::combine_in_main(self) {
+            return;
+        }
         self.combine_tab.open = true;
         self.combine_tab.focused = true;
         self.active = None;

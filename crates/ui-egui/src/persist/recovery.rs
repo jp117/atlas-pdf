@@ -179,6 +179,10 @@ impl PdfCraftApp {
     /// prompt of an entry just recovered) is in front, and acts on the answer. Called once per
     /// frame with the dialogs' other results.
     pub(crate) fn recovery_pass(&mut self, _ctx: &egui::Context) {
+        // Atlas fork: the offer shows in the main window only (`atlas/windows.rs`).
+        if !crate::windows::in_main(self) {
+            return;
+        }
         if let Some(result) = self.dialogs.take::<RecoveryDialog>() {
             #[cfg(not(target_arch = "wasm32"))]
             match result {
@@ -298,10 +302,12 @@ impl PdfCraftApp {
     /// Clean shutdown: documents were saved or discarded, so nothing needs recovering.
     pub fn shutdown_recovery(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
+        // Atlas fork: every window's documents (`atlas/windows.rs`).
         if self.first_dirty().is_none()
+            && !crate::windows::unsaved_elsewhere(self)
             && let Some(store) = &self.recovery
         {
-            for view in &self.views {
+            for view in self.views.iter().chain(crate::windows::parked_views(self)) {
                 if let Err(e) = store.discard(view.id.0) {
                     log::warn!("couldn't remove a recovery copy: {e}");
                 }

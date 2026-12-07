@@ -140,6 +140,9 @@ impl crate::PdfCraftApp {
                 crate::QuickTool::Takeoff(status) => crate::atlas::tool_name(status),
             },
             "home": self.active.is_none(),
+            // Atlas fork: every window, and the one acted on (`atlas/windows.rs`).
+            "windows": crate::windows::control_windows(self),
+            "window_id": self.current_window().0,
             "mode": format!("{:?}", self.mode),
             "default_mode": self.default_mode,
             "hotbar": { "tools": self.hotbar.tools },

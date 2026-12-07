@@ -154,7 +154,11 @@ impl PdfCraftApp {
     /// Request a normal application exit, preserving every unsaved document until answered.
     /// Returns false while the save/discard/cancel questions need a decision, or while an OCR
     /// review is still to be accepted or rejected.
-    pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
+    pub fn request_quit(&mut self, ctx: &egui::Context) -> bool {
+        // Atlas fork: every window's work is asked about, in the main window (`atlas/windows.rs`).
+        if crate::windows::gather_for_quit(self) {
+            return false;
+        }
         if self.hold_for_any_ocr_review() {
             ctx.request_repaint();
             return false;
@@ -176,6 +180,10 @@ impl PdfCraftApp {
     /// has unsaved changes (text typed into a field counts), with the question asked; otherwise
     /// the window closes and nothing is left to recover.
     pub(crate) fn close_requested(&mut self, ctx: &egui::Context) -> CloseDecision {
+        // Atlas fork: every window's work is asked about, in the main window (`atlas/windows.rs`).
+        if crate::windows::gather_for_quit(self) {
+            return CloseDecision::Hold;
+        }
         if self.hold_for_any_ocr_review() {
             if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
                 self.close_guard = None;
@@ -353,6 +361,7 @@ impl PdfCraftApp {
     /// The guard is done. A finished quit closes the window, which asks `close_requested` again
     /// and finds nothing left at risk; a quit that ended cancelled or held is called off.
     fn end_close_guard(&mut self, ctx: &egui::Context, finished: bool) {
+        crate::windows::close_guard_ended(self, finished); // Atlas fork: Window ▸ Close window (`atlas/windows.rs`).
         self.close_guard_dialog = None;
         // Keep the completed quit until the window closes: settings still need the session saved
         // before the guard closed its documents.
@@ -371,7 +380,7 @@ impl PdfCraftApp {
     /// accepted or rejected. The browser's reload warning and the embedding page (`host_dirty`)
     /// both hear this.
     pub(crate) fn work_at_risk(&self) -> bool {
-        self.first_dirty().is_some() || self.ocr_review_index().is_some()
+        self.first_dirty().is_some() || self.ocr_review_index().is_some() || crate::windows::risk_elsewhere(self) // Atlas fork: every window
     }
 }
 

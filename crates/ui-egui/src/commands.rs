@@ -312,6 +312,8 @@ impl PdfCraftApp {
                 "comment.paste" => self.comment_clipboard.is_some(),
                 "view.previous_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.back.is_empty()),
                 "view.next_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.forward.is_empty()),
+                // Atlas fork: the Window menu's window commands (`atlas/windows.rs`).
+                id if id.starts_with("window.") => crate::windows::command_enabled(self, id),
                 _ => true,
             }
     }
@@ -606,6 +608,7 @@ impl PdfCraftApp {
                     return Some(v.view_history(id == "view.next_view"));
                 }
             }
+            id if id.starts_with("window.") => crate::windows::run_command(self, ctx, id), // Atlas fork
             "view.next_tab" => self.step_tab(true),
             "view.previous_tab" => self.step_tab(false),
             "view.theme" => self.toggle_theme(ctx),

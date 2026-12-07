@@ -219,7 +219,9 @@ const SIGN: &[&str] = &[
     "sign.validate",
     "sign.panel",
 ];
-const WINDOW: &[&str] = &["view.next_tab", "view.previous_tab"];
+/// The tab commands, then the several-windows ones, which only a desktop build has. Atlas fork: the windows' (`atlas/windows.rs`).
+const WINDOW: &[&str] = &["view.next_tab", "view.previous_tab", SEP, "window.move_tab_new", "window.merge_all", "window.close"];
+const WINDOW_TABS: usize = 2;
 const HELP: &[&str] =
     // Atlas fork: no ArtCraft web page, website or Discord.
     &["help.shortcuts", SEP, "help.github", SEP, "help.check_updates", SEP, "help.about"];
@@ -385,7 +387,7 @@ impl PdfCraftApp {
                 .collect(),
         )];
         sign.extend(list(SIGN, &mut used));
-        let window = list(WINDOW, &mut used);
+        let window = list(if Self::windows_supported() { WINDOW } else { &WINDOW[..WINDOW_TABS] }, &mut used); // Atlas fork
         let mut help = list(HELP, &mut used);
         let mut view = vec![
             Node::submenu(tl!("Zoom"), list(ZOOM, &mut used)),

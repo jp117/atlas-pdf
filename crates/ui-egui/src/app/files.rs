@@ -168,6 +168,7 @@ impl PdfCraftApp {
             ready: None,
             reopen: false,
             target_group: request.target_group,
+            window: self.current_window(), // Atlas fork: the open finishes in this window (`atlas/windows.rs`).
         });
         token
     }
@@ -195,7 +196,9 @@ impl PdfCraftApp {
         while let Some(mut pending) = remaining.next() {
             // A tool, password prompt or file picker belongs to the document just admitted.
             // Keep later replies queued so another open cannot change its recipient.
-            if self.modal_open() || self.picks_pending() {
+            // Atlas fork: an open finishes in the window that asked, if it is still open (`atlas/windows.rs`).
+            let window = crate::windows::open_target(self, pending.window);
+            if self.in_window(window, |app| app.modal_open()) || self.picks_pending() {
                 waiting.push(pending);
                 waiting.extend(remaining);
                 break;
@@ -220,7 +223,7 @@ impl PdfCraftApp {
             if retry {
                 self.password_retry = None;
             }
-            self.finish_pending_open(ctx, pending, kind);
+            self.in_window(window, |app| app.finish_pending_open(ctx, pending, kind)); // Atlas fork
         }
         // A completion may schedule another open; preserve those requests as well as the
         // earlier waiting replies, without consuming a blocked receiver's result.
@@ -903,6 +906,10 @@ impl PdfCraftApp {
         display_override: Option<(canvas::PageDisplay, bool)>,
         target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
     ) -> OpenOutcome {
+        // Atlas fork: a file another window shows comes to the front there (`atlas/windows.rs`).
+        if let Some(window) = crate::windows::window_showing(self, path) {
+            return self.in_window(window, |app| app.open_file_request(path, after_open, then, display_override, None));
+        }
         // One file, one tab (#2166): a file that is open already comes to the front instead,
         // and the tool it was opened for runs on it. One still being opened is left to that.
         if let Some(i) = self.tab_showing(path) {

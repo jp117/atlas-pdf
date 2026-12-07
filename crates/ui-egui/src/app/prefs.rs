@@ -120,6 +120,7 @@ impl PdfCraftApp {
                 self.views[i].invalidate_content();
             }
         }
+        crate::windows::reading_colors_elsewhere(self, colors); // Atlas fork: and every other window's (`atlas/windows.rs`).
     }
 
     /// Today in `fmt` (or Preferences ▸ Date format), with month and weekday names in the date

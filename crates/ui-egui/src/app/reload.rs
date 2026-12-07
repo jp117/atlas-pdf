@@ -40,7 +40,8 @@ impl PdfCraftApp {
         // watching; the versions recorded stay, so a save still asks about a file changed on disk.
         let mut files: Vec<(DocId, PathBuf)> = Vec::new();
         if self.reload_changed_files {
-            for view in &self.views {
+            // Atlas fork: every window's documents (`atlas/windows.rs`).
+            for view in self.views.iter().chain(crate::windows::parked_views(self)) {
                 let Some(path) = self.session.get(view.id).and_then(|d| d.path.as_deref()) else { continue };
                 // Two tabs of one document watch its file once.
                 if !files.iter().any(|(id, _)| *id == view.id) {
@@ -81,6 +82,10 @@ impl PdfCraftApp {
     /// A watched file has a new version: reload its document, or say so when it has unsaved
     /// changes. Stale versions never reach here: [`FileWatch::take_changes`] drops them.
     fn file_changed(&mut self, ctx: &egui::Context, change: Changed<DocId>) {
+        // Atlas fork: in the window showing the document (`atlas/windows.rs`).
+        if let Some(window) = self.window_of_doc(change.key).filter(|w| *w != self.current_window()) {
+            return self.in_window(window, |app| app.file_changed(ctx, change));
+        }
         let Some(i) = self.views.iter().position(|v| v.id == change.key) else { return };
         // LaunchServices recovery (and Finder metadata edits) changes ctime. The watch already
         // read the stable file: identical saved bytes are not a document change.
@@ -107,6 +112,10 @@ impl PdfCraftApp {
     /// The notice bar's Reload: read the file now and replace the document, unsaved changes and
     /// all.
     fn reload_from_disk(&mut self, ctx: &egui::Context, doc: DocId) {
+        // Atlas fork: in the window showing the document (`atlas/windows.rs`).
+        if let Some(window) = self.window_of_doc(doc).filter(|w| *w != self.current_window()) {
+            return self.in_window(window, |app| app.reload_from_disk(ctx, doc));
+        }
         let Some(i) = self.views.iter().position(|v| v.id == doc) else { return };
         let Some(path) = self.session.get(doc).and_then(|d| d.path.clone()) else { return };
         let path = Path::new(&path);

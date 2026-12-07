@@ -57,6 +57,8 @@ mod atlas;
 pub use atlas::print_routing::{JobRow, PrintRouting};
 pub mod panes;
 pub mod tab_group;
+// Atlas fork: document tabs across several windows, with tear-off (`atlas/windows.rs`, `atlas/tear_off.rs`).
+pub use atlas::windows::{self, WindowId, WindowOp};
 pub use print_ui::{
     DefaultPaperSource, DriverDialog, Handling as PrintHandling, OptionsSource, PrintDraft, PrinterPapersSource, PrinterSetup, PrinterSource,
     Spooler, TwoSidedSource, Which as PrintWhich, system_printers, system_two_sided,
@@ -206,6 +208,8 @@ struct PendingOpen {
     reopen: bool,
     /// Optional tab group and originating pane to join once the opened tab is created ("New tab in group").
     target_group: Option<(tab_group::TabGroupId, panes::Place)>,
+    /// Atlas fork: the window that asked; the open finishes there (`atlas/windows.rs`).
+    window: windows::WindowId,
 }
 
 /// A named destination being looked up in a document.
@@ -397,6 +401,8 @@ pub struct PdfCraftApp {
     pub update_source: Option<UpdateSource>,
     /// Atlas fork: Atlas PDF's state (the takeoff, the update check and an installed copy's updater).
     pub(crate) atlas: atlas::AtlasState,
+    /// Atlas fork: the other windows, each with its own tabs, panels and dialogs (`atlas/windows.rs`).
+    pub(crate) windows: windows::Windows,
     /// Lists the Print dialog's printers in the background (the desktop app sets it; see
     /// [`PrinterSource`]).
     pub printer_source: Option<PrinterSource>,

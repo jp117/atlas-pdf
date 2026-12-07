@@ -11,6 +11,8 @@
 //! Methods (JSON in, JSON out):
 //! - `ui.state`: open documents, active document, page, zoom, page errors, mode, panels, dialog,
 //!   notice and observed window dimensions in logical points.
+//!   Atlas fork: `windows` lists each window (`id`, `title`, `focused`, `tabs`) and `window_id` is
+//!   the one acted on, the window with the focus (`atlas/windows.rs`).
 //! - `ui.inspect {query?, role?, focused?, limit?}`: widgets in tree order with `id` (a string), `role`, `label`,
 //!   `value`, `rect` (points), `enabled`, `toggled`, `selected`, `clickable`, `focusable`, `focused`, `depth`, and
 //!   the `dock` workspace.

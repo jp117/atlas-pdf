@@ -73,6 +73,10 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
                 }
                 drag.keys.iter().all(|k| matches!(k, StripTab::View(_)))
             });
+        // Atlas fork: a tab let go where no strip or pane takes it opens a window of its own (`atlas/windows.rs`).
+        if PdfCraftApp::windows_supported() {
+            strip = strip.tear_off();
+        }
         if let Some(selected) = selected.clone() {
             strip = strip.shown(selected);
         }
@@ -99,6 +103,7 @@ pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
 
     let shown = show_strip_row(ui, place, entries.len(), make_strip, show_strip);
     let Ok(output) = shown else { return };
+    crate::windows::strip_shown(app, ui, place, &output); // Atlas fork: tear-off, drop marker and the strip's place.
     let group_rects = paint_group_overlays(app, ui, &output.tab_rects);
     let response = output.response.response.clone();
     handle_strip_output(app, ui, place, &entries, output);
@@ -325,6 +330,8 @@ fn select_strip_tab(app: &mut PdfCraftApp, tab: StripTab) {
 
 fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entries: &[StripEntry], output: TabStripOutput<StripTab>) {
     for event in output.response.events {
+        // Atlas fork: a tab another window drops here joins this strip at the gap (`atlas/windows.rs`).
+        let Some(event) = crate::windows::foreign_drop(app, entries.iter().map(|e| &e.key), event) else { continue };
         match event {
             CollectionEvent::Selection(SelectionChange::Set(keys)) => {
                 for key in keys {
@@ -465,6 +472,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
     let reveal_label = if cfg!(target_os = "macos") { tl!("Reveal in Finder") } else { tl!("Reveal in File Explorer") }.to_string();
     let mut open = true;
     let mut chosen: Option<Action> = None;
+    let mut window_op = None;
     let menu = Menu::context(tl!("Tab").to_string(), response).open(Bind::bound(&mut open)).show(ui, |ui, _| {
         let group_label = |g: &crate::tab_group::TabGroup| {
             let label = if g.title.is_empty() { tl!(g.color.name()) } else { g.title.as_str() };
@@ -538,6 +546,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
         if MenuItem::new(tl!("Split down").to_string()).show(ui).ran {
             chosen = Some(Action::Split { tab, down: true });
         }
+        window_op = crate::windows::tab_menu(app, ui, tab); // Atlas fork: Move to new window, Move to window ▸.
         ui.separator();
         if MenuItem::new(reveal_label.clone()).enabled(CAN_REVEAL && path.is_some()).show(ui).ran
             && let Some(id) = doc
@@ -555,5 +564,9 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
     }
     if let Some(action) = chosen {
         app.tab_action(ui.ctx(), action);
+    }
+    if let Some(op) = window_op {
+        app.panes.tab_menu = None;
+        app.queue_window_op(op);
     }
 }
