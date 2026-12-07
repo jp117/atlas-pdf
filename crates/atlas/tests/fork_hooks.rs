@@ -23,7 +23,7 @@ const HOOKS: &[(&str, usize)] = &[
     ("Cargo.toml", 1),
     ("NOTICE", 1),
     ("README.md", 3),
-    ("ROADMAP.md", 11),
+    ("ROADMAP.md", 12),
     ("apps/pdfcraft-cli/src/run.rs", 1),
     ("apps/pdfcraft/Cargo.toml", 3),
     ("apps/pdfcraft/src/atlas_install.rs", 1),
