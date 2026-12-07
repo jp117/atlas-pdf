@@ -2,20 +2,35 @@
 //! opens it reads the size of the pages to print, preselects the paper and printer the rules give
 //! that size, and says why. What the person changes stands for that job. With no rules source
 //! (tests of the upstream dialog, the browser) the dialog behaves as it always did.
+//!
+//! The dialog is `craft::print::ui::HostedPrint`: each pass `print_pass` reads its rows into the
+//! draft, [`follow`] lets the rules choose, [`section`] adds the rules' rows, and [`destination`]
+//! puts the printer they chose back in the panel. The rows' keys are `atlas.*`, and the dialog's
+//! fields list them for automation as they list every row.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use craft::print::ui::{Destination, PrintSection, State};
+use craft_ui::buttons::Button;
+use craft_ui::contract::{Props as _, Show as _, clicked};
+use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
+use craft_ui::runtime::env::Label;
 use pdfcraft_atlas::print_rules::{self, Conflict, LoadedRules, Plan, PrinterRules, Selected, SizeGroup};
 use pdfcraft_engine::print::{self, PAPERS, SizeMode};
 
 use super::printer_papers::{self, PaperRead, PaperSwap};
 use crate::PdfCraftApp;
-use crate::print_ui::{Handling, PrintDraft};
-use crate::theme::Tokens;
+use crate::print_ui::{Handling, PrintDraft, PrintStart};
 
-/// The colour of a warning that a job goes against the rules: legible on the light and dark themes.
-const WARNING: egui::Color32 = egui::Color32::from_rgb(196, 110, 0);
+/// The row that chooses between one job per size and one paper for every page.
+const JOBS: &str = "atlas.jobs";
+/// The check box that sends a job against the rules.
+const ANYWAY: &str = "atlas.anyway";
+/// The action of the fix for the dialog's printer and paper; a size's is `atlas.fix.<row>`.
+const FIX: &str = "atlas.fix";
+/// The action of the section's Printer rules… button.
+const OPEN_RULES: &str = "atlas.rules";
 
 /// Where the printer rules come from.
 #[derive(Clone, Debug)]
@@ -66,12 +81,6 @@ impl PdfCraftApp {
     /// Take this as Windows' "Let Windows manage my default printer" setting, instead of reading it.
     pub fn assume_windows_manages_default_printer(&mut self, manages: bool) {
         self.atlas.print.windows_manages_default = Some(manages);
-    }
-
-    /// The printer list, for Preferences ▸ Printer rules, the way Print reads it.
-    pub(crate) fn refresh_printers_for_rules(&mut self) {
-        self.print_draft.printers_loading = true;
-        self.refresh_print_list();
     }
 }
 
@@ -126,7 +135,7 @@ impl JobRow {
 struct Seen {
     pages: Vec<usize>,
     printers: Vec<String>,
-    loading: bool,
+    known: bool,
 }
 
 /// The Print dialog's state for following the rules, for one opening of the dialog.
@@ -140,6 +149,12 @@ pub struct PrintRouting {
     /// The pages to print, by size.
     pub plan: Plan,
     seen: Option<Seen>,
+    /// The printers the dialog lists, copied from it each pass.
+    pub printers: Vec<String>,
+    /// The system's default printer, of those.
+    pub default_printer: Option<String>,
+    /// The dialog is reading the printer list.
+    pub discovering: bool,
     /// The default printer when a job was last sent, kept across sessions.
     pub default_seen: Option<String>,
     /// The note about Windows moving the default printer has been shown, kept across sessions.
@@ -148,8 +163,6 @@ pub struct PrintRouting {
     pub windows_manages_default: bool,
     /// Shown once, in the Print dialog this was found in.
     pub default_note: Option<String>,
-    /// The person asked to edit the rules: Preferences opens instead.
-    pub open_rules: bool,
     /// Why this printer and paper, for the dialog to say.
     pub reason: Option<String>,
     /// No printer may be assumed: Print waits until one is chosen.
@@ -171,6 +184,8 @@ pub struct PrintRouting {
     sent: bool,
     /// How the selected printer and paper go against the rules.
     pub conflict: Option<Conflict>,
+    /// The warnings the person chose to print past ("Print anyway"). A new warning asks again.
+    pub anyway: Option<Vec<Conflict>>,
     /// Mixed page sizes go out as one job per size, on these rows' printers and papers.
     pub split: bool,
     /// The person chose to put every page on one paper instead.
@@ -195,6 +210,27 @@ impl PrintRouting {
     /// The layout to start the next print from, likewise.
     pub(crate) fn layout_to_remember(&self) -> Option<(Handling, SizeMode)> {
         if self.active && !self.layout_changed { self.layout_before } else { None }
+    }
+}
+
+/// The draft as the settings keep it: what the rules preselected isn't the paper or the sizing
+/// last used.
+pub(crate) fn remembered(d: &PrintDraft) -> PrintDraft {
+    let mut kept = d.clone();
+    kept.paper = d.routing.paper_to_remember(d.paper);
+    if let Some((_, size)) = d.routing.layout_to_remember() {
+        kept.size = size;
+    }
+    kept
+}
+
+/// Read back the default printer when a job was last sent, and whether its note was shown.
+pub(crate) fn restore(routing: &mut PrintRouting, settings: &crate::settings::Print) {
+    if let Some(printer) = &settings.print_default_seen {
+        routing.default_seen = Some(printer.clone());
+    }
+    if let Some(shown) = settings.print_default_note_shown {
+        routing.note_shown = shown;
     }
 }
 
@@ -227,7 +263,109 @@ pub(crate) fn on_open(app: &mut PdfCraftApp) {
     };
 }
 
-/// Each frame of the dialog: notice what the person changed, and choose again when the pages to
+/// The dialog's printer list, as the rules read it: copied into the draft at the start of a pass.
+pub(crate) fn see_printers(d: &mut PrintDraft, state: &State) {
+    let r = &mut d.routing;
+    if !r.active {
+        return;
+    }
+    r.printers = state.printers.iter().map(|p| p.name.clone()).collect();
+    r.default_printer = state.printers.iter().find(|p| p.default).map(|p| p.name.clone());
+    r.discovering = state.discovering();
+}
+
+/// A pass of the Print dialog, after its rows were read into the draft: keep the printer the rules
+/// chose unless the person chose another (the dialog puts its default in place of a printer it
+/// doesn't list), apply the rules' own rows and fixes, and choose again. `before` is the draft's
+/// printer before the pass, `chosen` whether the person picked a printer in it. Whether the rules
+/// are followed, so the printer's remembered setup isn't brought back over their choice.
+pub(crate) fn follow(
+    d: &mut PrintDraft,
+    before: &Option<String>,
+    chosen: bool,
+    (fields, edited): (&DialogFields, &[String]),
+    action: Option<&str>,
+    sizes: &[(f64, f64)],
+    labels: &[String],
+) -> bool {
+    if !d.routing.active {
+        return false;
+    }
+    if !chosen && d.printer != *before {
+        d.printer = before.clone();
+    }
+    if chosen && splitting(d) {
+        // A printer picked for the whole job: every page goes on one paper, on that printer.
+        set_split(d, false);
+        d.printer_picked = true;
+    }
+    read_rows(d, fields, edited);
+    update(d, sizes, labels);
+    match action {
+        Some(FIX) => {
+            if let Some((printer, paper)) = d.routing.conflict.as_ref().and_then(|c| c.fix.clone()) {
+                apply_fix(d, printer, paper);
+            }
+        }
+        Some(action) => {
+            if let Some(i) = action.strip_prefix("atlas.fix.").and_then(|i| i.parse::<usize>().ok()) {
+                fix_row(d, i);
+            }
+        }
+        None => {}
+    }
+    update(d, sizes, labels);
+    true
+}
+
+/// The rules' own rows the person changed.
+fn read_rows(d: &mut PrintDraft, fields: &DialogFields, edited: &[String]) {
+    let on = |key: &str| edited.iter().any(|e| e == key);
+    if on(JOBS) {
+        let split = match fields.text(JOBS) {
+            Some("split") => Some(true),
+            Some("one") => Some(false),
+            _ => None,
+        };
+        if let Some(split) = split.filter(|split| *split != d.routing.split) {
+            set_split(d, split);
+        }
+    }
+    for (i, row) in d.routing.rows.iter_mut().enumerate() {
+        let key = row_key(i, "printer");
+        if on(&key)
+            && let Some(printer) = fields.text(&key).filter(|p| !p.is_empty())
+            && row.printer.as_deref() != Some(printer)
+        {
+            row.printer = Some(printer.to_owned());
+            row.printer_picked = true;
+        }
+        let key = row_key(i, "paper");
+        if on(&key)
+            && let Some(paper) = fields.text(&key).and_then(paper_index)
+            && paper != row.paper
+        {
+            row.paper = paper;
+            row.paper_picked = true;
+            row.swapped = false;
+        }
+    }
+    if on(ANYWAY) {
+        d.routing.anyway = (fields.bool(ANYWAY) == Some(true)).then(|| conflicts(&d.routing));
+    }
+}
+
+/// The key of a size's row: `atlas.size.<row>.printer`.
+fn row_key(row: usize, what: &str) -> String {
+    format!("atlas.size.{row}.{what}")
+}
+
+/// The [`PAPERS`] index of a paper by its full name.
+fn paper_index(name: &str) -> Option<usize> {
+    PAPERS.iter().position(|(paper, _)| *paper == name)
+}
+
+/// Each pass of the dialog: notice what the person changed, and choose again when the pages to
 /// print or the printers changed.
 pub(crate) fn update(d: &mut PrintDraft, sizes: &[(f64, f64)], labels: &[String]) {
     if !d.routing.active {
@@ -241,11 +379,10 @@ pub(crate) fn update(d: &mut PrintDraft, sizes: &[(f64, f64)], labels: &[String]
     }
     // A selection that isn't valid yet (a range being typed) keeps the last plan.
     if let Ok(settings) = d.settings(sizes.len(), labels) {
-        let seen = Seen { pages: settings.pages, printers: d.printers.iter().map(|p| p.name.clone()).collect(), loading: d.printers_loading };
+        let seen = Seen { pages: settings.pages, printers: d.routing.printers.clone(), known: printers_known(d) };
         if d.routing.seen.as_ref() != Some(&seen) {
             let names: Vec<&str> = seen.printers.iter().map(String::as_str).collect();
-            let known = printers_known(d);
-            d.routing.plan = print_rules::plan(sizes, &seen.pages, &d.routing.rules, known.then_some(names.as_slice()));
+            d.routing.plan = print_rules::plan(sizes, &seen.pages, &d.routing.rules, seen.known.then_some(names.as_slice()));
             d.routing.seen = Some(seen);
             apply(d);
         }
@@ -258,16 +395,21 @@ pub(crate) fn update(d: &mut PrintDraft, sizes: &[(f64, f64)], labels: &[String]
     d.routing.conflict = if splitting(d) { None } else { selected_conflict(d) };
     note_default_printer(d);
     refresh_row_conflicts(d);
+    // A confirmation answers the warnings it was given for, not new ones.
+    let now = conflicts(&d.routing);
+    if now.is_empty() || d.routing.anyway.as_ref().is_some_and(|confirmed| *confirmed != now) {
+        d.routing.anyway = None;
+    }
 }
 
 /// Say once if Windows has moved the default printer since a job was last sent.
 fn note_default_printer(d: &mut PrintDraft) {
-    if d.printers_loading || d.routing.default_note.is_some() {
+    let r = &mut d.routing;
+    if r.discovering || r.default_note.is_some() {
         return;
     }
-    let now = d.printers.iter().find(|p| p.default).map(|p| p.name.as_str());
-    let r = &mut d.routing;
-    r.default_note = print_rules::default_printer_note(r.windows_manages_default, r.default_seen.as_deref(), now, r.note_shown);
+    r.default_note =
+        print_rules::default_printer_note(r.windows_manages_default, r.default_seen.as_deref(), r.default_printer.as_deref(), r.note_shown);
     r.note_shown |= r.default_note.is_some();
 }
 
@@ -291,7 +433,7 @@ fn set_split(d: &mut PrintDraft, split: bool) {
     d.printer_picked = false;
     d.routing.paper_changed = false;
     d.routing.paper_swap = None;
-    // Planned again on the next frame.
+    // Planned again on the next update.
     d.routing.seen = None;
     if split && d.handling != Handling::Size {
         d.handling = Handling::Size;
@@ -299,9 +441,9 @@ fn set_split(d: &mut PrintDraft, split: bool) {
 }
 
 fn refresh_row_conflicts(d: &mut PrintDraft) {
-    let names: Vec<&str> = d.printers.iter().map(|p| p.name.as_str()).collect();
     let known = printers_known(d);
     let r = &mut d.routing;
+    let names: Vec<&str> = r.printers.iter().map(String::as_str).collect();
     for (row, group) in r.rows.iter_mut().zip(&r.plan.groups) {
         row.conflict = row.printer.as_deref().and_then(|printer| {
             let selected = Selected { printer, paper: row.paper, one_page_per_sheet: true };
@@ -314,6 +456,11 @@ fn refresh_row_conflicts(d: &mut PrintDraft) {
 /// The rules only want what this printer doesn't take, so their fix would change nothing.
 fn fix_is(conflict: &Conflict, printer: &str, paper: usize) -> bool {
     conflict.fix.as_ref().is_some_and(|(wanted, wanted_paper)| wanted == printer && *wanted_paper == paper)
+}
+
+/// Every warning the dialog shows: the dialog's printer and paper, or each size's.
+fn conflicts(r: &PrintRouting) -> Vec<Conflict> {
+    r.conflict.iter().chain(r.rows.iter().filter(|_| r.split).filter_map(|row| row.conflict.as_ref())).cloned().collect()
 }
 
 /// The settings for one size's job: Actual size for wide-format drawings until the person changes
@@ -346,173 +493,51 @@ pub(crate) fn sheets_to_print(d: &PrintDraft, sizes: &[(f64, f64)], settings: &p
 /// Send one job per size, when that is what the dialog holds. `None` when it isn't. Everything is
 /// laid out before anything is sent, so a size that can't be leaves no jobs behind. A job is only
 /// sent to the printer its row names.
-pub(crate) fn print_split(app: &mut PdfCraftApp) -> Option<bool> {
-    if !splitting(&app.print_draft) {
-        return None;
-    }
-    let (_, id) = app.active_ids()?;
-    let doc = app.session.get(id)?;
+pub(crate) fn print_split(app: &mut PdfCraftApp) -> Option<Result<PrintStart, String>> {
+    splitting(&app.print_draft).then(|| send_split(app))
+}
+
+fn send_split(app: &mut PdfCraftApp) -> Result<PrintStart, String> {
+    let none = || "There is no document to print.".to_string();
+    let (_, id) = app.active_ids().ok_or_else(none)?;
+    let doc = app.session.get(id).ok_or_else(none)?;
     let name = doc.name.clone();
     let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
-    let base = match app.print_draft.settings(doc.info.pages.len(), &labels) {
-        Ok(settings) => settings,
-        Err(e) => {
-            app.notify_tr(&e);
-            return Some(false);
-        }
-    };
+    let sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
+    let base = app.print_draft.settings(sizes.len(), &labels)?;
     note_default_before_send(&mut app.print_draft);
+    let routing = &app.print_draft.routing;
     let mut jobs = Vec::new();
-    for (group, row) in app.print_draft.routing.plan.groups.clone().iter().zip(app.print_draft.routing.rows.clone()) {
-        let Some(printer) = row.printer.clone() else { return Some(false) };
-        let Some(settings) = row_settings(&base, group, &row, app.print_draft.routing.layout_changed) else { return Some(false) };
-        let bytes = match app.session.print_pdf(id, &settings) {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                app.notify_error(e);
-                return Some(false);
-            }
-        };
+    for (group, row) in routing.plan.groups.iter().zip(&routing.rows) {
+        let printer = row.printer.clone().ok_or_else(|| "Choose a printer for every size first.".to_string())?;
+        let settings = row_settings(&base, group, row, routing.layout_changed).ok_or_else(|| "A size has no paper to print on.".to_string())?;
+        let bytes = app.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
         let mut job = app.print_draft.job(&group.job_title(&name));
         job.printer = Some(printer.clone());
         job.options.retain(|(key, _)| key != "media");
         job.options.extend(print::media_option(row.paper));
+        // CUPS is told which way the sheets run, as for the dialog's own job.
+        if let Ok(sheets) = print::layout(&sizes, &settings) {
+            print::add_cups_orientation(&mut job.options, &sheets);
+        }
         jobs.push((printer, bytes, job));
     }
-    let mut sent = true;
     for (printer, bytes, job) in jobs {
-        sent &= app.send_to_printer(printer, bytes, job);
+        app.send_to_printer(printer, bytes, job)?;
     }
-    Some(sent)
-}
-
-/// The mixed-size breakdown: one row per size with its printer and paper, or the choice to put
-/// every page on one paper.
-fn mixed_panel(ui: &mut egui::Ui, d: &mut PrintDraft, t: &Tokens) {
-    if !d.routing.plan.is_mixed() {
-        return;
-    }
-    let can_split = d.routing.plan.can_split();
-    let jobs = d.routing.plan.groups.len();
-    let mut split = d.routing.split;
-    if can_split {
-        ui.add_enabled_ui(d.handling == Handling::Size, |ui| {
-            crate::widgets::radio_value(ui, &mut split, true, format!("Send each size to its printer ({jobs} separate jobs)"));
-        });
-    } else {
-        ui.label(
-            egui::RichText::new(format!(
-                "These pages have too many sizes to send apart ({jobs}). Choose one paper for them all, or print fewer pages."
-            ))
-            .small()
-            .color(t.text_muted),
-        );
-    }
-    crate::widgets::radio_value(ui, &mut split, false, "Print every page on one paper");
-    if split != d.routing.split {
-        set_split(d, split);
-    }
-    if !d.routing.split {
-        ui.label(
-            egui::RichText::new(
-                "Pages of other sizes are scaled or cut to fit that paper, as Page Sizing says. The paper shown is the last one used.",
-            )
-            .small()
-            .color(t.text_muted),
-        );
-        return;
-    }
-    let printers: Vec<String> = d.printers.iter().map(|p| p.name.clone()).collect();
-    let groups = d.routing.plan.groups.clone();
-    let mut fixes = Vec::new();
-    egui::Grid::new("print-size-jobs").num_columns(3).spacing([8.0, 6.0]).show(ui, |ui| {
-        for (i, (group, row)) in groups.iter().zip(d.routing.rows.iter_mut()).enumerate() {
-            let size = group.size_name();
-            let caption = ui.label(format!("{} {size}", print_rules::page_count(group.pages.len())));
-            let shown = row.printer.clone().unwrap_or_else(|| "Choose a printer…".to_string());
-            let before = row.printer.clone();
-            craft_ui::ComboBox::from_id_salt(("print-size-printer", i))
-                .selected_text(shown)
-                .width(180.0)
-                .show_ui(ui, |ui| {
-                    for name in &printers {
-                        ui.selectable_value(&mut row.printer, Some(name.clone()), name.as_str());
-                    }
-                })
-                .response
-                .labelled_by(caption.id);
-            if row.printer != before {
-                row.printer_picked = true;
-            }
-            let before = row.paper;
-            let offered = printer_papers::offered_papers(&d.routing.printer_papers, row.printer.as_deref(), row.paper);
-            craft_ui::ComboBox::from_id_salt(("print-size-paper", i))
-                .selected_text(PAPERS.get(row.paper).map_or("", |p| p.0.split(" (").next().unwrap_or(p.0)))
-                .width(100.0)
-                .show_ui(ui, |ui| {
-                    for (index, (name, _)) in PAPERS.iter().enumerate().filter(|(index, _)| offered.contains(index)) {
-                        ui.selectable_value(&mut row.paper, index, *name);
-                    }
-                })
-                .response
-                .accessible_name(format!("Paper for {size}"));
-            if row.paper != before {
-                row.paper_picked = true;
-                row.swapped = false;
-            }
-            ui.end_row();
-            if row.swapped {
-                ui.label("");
-                let scaled = !d.routing.layout_changed;
-                ui.label(egui::RichText::new(printer_papers::note(row.wanted, row.paper, scaled)).small().color(t.text_muted));
-                ui.end_row();
-            }
-            if row.printer.is_none() || group.paper.is_none() {
-                ui.label("");
-                ui.label(egui::RichText::new(row.reason.as_str()).small().color(t.text_muted));
-                ui.end_row();
-            }
-            if let Some(conflict) = &row.conflict {
-                ui.label("");
-                ui.label(egui::RichText::new(conflict.message.as_str()).small().color(WARNING));
-                if let Some(label) = conflict.fix_label()
-                    && ui.button(label).clicked()
-                    && let Some(fix) = conflict.fix.clone()
-                {
-                    fixes.push((i, fix));
-                }
-                ui.end_row();
-            }
-        }
-    });
-    if !d.routing.layout_changed {
-        ui.label(
-            egui::RichText::new("Wide-format sizes print at Actual size until you change Size below. Others follow Size.")
-                .small()
-                .color(t.text_muted),
-        );
-    }
-    for (i, (printer, paper)) in fixes {
-        if let Some(row) = d.routing.rows.get_mut(i) {
-            row.printer = Some(printer);
-            row.paper = paper;
-            row.printer_picked = false;
-            row.paper_picked = false;
-            row.swapped = false;
-        }
-    }
+    Ok(PrintStart::Sent)
 }
 
 /// Whether the printer list can be believed: until the first one is in, no printer can be called
 /// missing.
 fn printers_known(d: &PrintDraft) -> bool {
-    !d.printers_loading || !d.printers.is_empty()
+    !d.routing.discovering || !d.routing.printers.is_empty()
 }
 
 /// How the dialog's printer and paper go against the rules. Save as PDF goes against nothing.
 fn selected_conflict(d: &PrintDraft) -> Option<Conflict> {
     let printer = d.printer.as_deref()?;
-    let names: Vec<&str> = d.printers.iter().map(|p| p.name.as_str()).collect();
+    let names: Vec<&str> = d.routing.printers.iter().map(String::as_str).collect();
     let selected = Selected { printer, paper: d.paper, one_page_per_sheet: d.handling == Handling::Size };
     let conflict = print_rules::conflict(d.routing.plan.single(), selected, &d.routing.rules, printers_known(d).then_some(names.as_slice()))?;
     let cant_work = d.routing.paper_swap.as_ref().is_some_and(|swap| fix_is(&conflict, printer, swap.from()));
@@ -536,40 +561,15 @@ pub(super) fn apply_fix(d: &mut PrintDraft, printer: String, paper: usize) {
     d.routing.conflict = None;
 }
 
-/// What the Print button says, when it isn't plain Print: sending past a warning is a choice.
-pub(crate) fn print_label(d: &PrintDraft) -> Option<String> {
-    if !d.routing.active {
-        return None;
-    }
-    if splitting(d) {
-        let jobs = d.routing.rows.len();
-        let warned = d.routing.rows.iter().any(|row| row.conflict.is_some());
-        return Some(if warned { format!("Send {jobs} jobs anyway") } else { format!("Send {jobs} jobs") });
-    }
-    d.routing.conflict.is_some().then(|| "Print anyway".to_string())
-}
-
-/// The warning before sending, with its fix, above the Print button.
-pub(crate) fn conflict_strip(ui: &mut egui::Ui, d: &mut PrintDraft) {
-    if !d.routing.active {
-        return;
-    }
-    let Some(conflict) = d.routing.conflict.clone() else { return };
-    let mut fix = false;
-    egui::Frame::new().stroke(egui::Stroke::new(1.0, WARNING)).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::same(8)).show(
-        ui,
-        |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(egui::RichText::new(conflict.message.as_str()).color(WARNING).strong());
-            if let Some(label) = conflict.fix_label() {
-                fix = ui.button(label).clicked();
-            }
-        },
-    );
-    if fix && let Some((printer, paper)) = conflict.fix {
-        apply_fix(d, printer, paper);
-    }
-    ui.add_space(4.0);
+/// A size's fix: the printer and paper the rules want for it.
+fn fix_row(d: &mut PrintDraft, i: usize) {
+    let Some(row) = d.routing.rows.get_mut(i) else { return };
+    let Some((printer, paper)) = row.conflict.as_ref().and_then(|c| c.fix.clone()) else { return };
+    row.printer = Some(printer);
+    row.paper = paper;
+    row.printer_picked = false;
+    row.paper_picked = false;
+    row.swapped = false;
 }
 
 /// Put the plan's choice in the dialog, except what the person has changed for this job.
@@ -628,35 +628,16 @@ fn apply_mixed(d: &mut PrintDraft) {
         r.rows = r.plan.groups.iter().map(|group| JobRow::new(group, r.last_used_paper, &old)).collect();
     }
     r.reason = Some(format!("Mixed page sizes: {}.", r.plan.breakdown()));
-    if r.split {
-        r.must_choose = false;
-        if !d.printer_picked {
-            d.printer = None;
-        }
-    } else {
-        r.must_choose = true;
-        if !d.printer_picked {
-            d.printer = None;
-        }
-        if !r.paper_changed {
-            d.paper = r.last_used_paper;
-            d.paper_before_label = None;
-            r.applied_paper = Some(d.paper);
-            r.paper_swap = None;
-        }
+    r.must_choose = !r.split;
+    if !d.printer_picked {
+        d.printer = None;
     }
-}
-
-/// The mixed-size rows make the Print dialog's settings taller than most screens.
-pub(crate) fn scrolls_settings(d: &PrintDraft) -> bool {
-    d.routing.active && d.routing.plan.is_mixed()
-}
-
-/// The height the settings may take when they scroll (`mixed`): what the window has, less the
-/// title and the buttons, and never less than a usable list. `None`: they don't scroll.
-pub(crate) fn settings_scroll_height(ctx: &egui::Context, mixed: bool) -> Option<f32> {
-    const TITLE_AND_BUTTONS: f32 = 150.0;
-    mixed.then(|| (ctx.content_rect().height() - TITLE_AND_BUTTONS).max(240.0))
+    if !r.split && !r.paper_changed {
+        d.paper = r.last_used_paper;
+        d.paper_before_label = None;
+        r.applied_paper = Some(d.paper);
+        r.paper_swap = None;
+    }
 }
 
 /// Mixed page sizes are going out as one job per size.
@@ -669,13 +650,46 @@ pub(crate) fn must_choose(d: &PrintDraft) -> bool {
     d.routing.active && d.routing.must_choose && d.printer.is_none() && !d.printer_picked
 }
 
+/// Why Print can't go ahead yet: a printer to choose, or a warning to answer.
+pub(crate) fn refusal(d: &PrintDraft) -> Option<&'static str> {
+    if !d.routing.active {
+        return None;
+    }
+    if must_choose(d) || (splitting(d) && d.routing.rows.iter().any(|row| row.printer.is_none())) {
+        return Some("Choose a printer first.");
+    }
+    (!conflicts(&d.routing).is_empty() && d.routing.anyway.is_none())
+        .then_some("This goes against the printer rules. Use the printer they name, or tick Print anyway.")
+}
+
 /// Print can't go ahead yet.
 pub(crate) fn blocks_print(d: &PrintDraft) -> bool {
-    must_choose(d) || (splitting(d) && d.routing.rows.iter().any(|row| row.printer.is_none()))
+    refusal(d).is_some()
+}
+
+/// The panel's printer while the rules are followed: the one they chose, "Select a printer" while
+/// one must be chosen, and the first size's printer while each size goes to its own. `None` when
+/// the rules aren't followed.
+pub(crate) fn destination(d: &PrintDraft) -> Option<Destination> {
+    if !d.routing.active {
+        return None;
+    }
+    Some(if splitting(d) {
+        Destination::Printer(d.routing.rows.first().and_then(|row| row.printer.clone()).unwrap_or_default())
+    } else {
+        match &d.printer {
+            Some(printer) => Destination::Printer(printer.clone()),
+            None if must_choose(d) => Destination::Printer(String::new()),
+            None => Destination::File,
+        }
+    })
 }
 
 /// A job is going out with what the dialog holds.
 pub(crate) fn before_send(d: &mut PrintDraft) {
+    if !d.routing.active {
+        return;
+    }
     d.routing.sent = true;
     note_default_before_send(d);
 }
@@ -683,54 +697,162 @@ pub(crate) fn before_send(d: &mut PrintDraft) {
 /// Remember the default printer as a job leaves, to see later whether Windows moved it. Atlas PDF
 /// names the printer in every job and never sets the default.
 fn note_default_before_send(d: &mut PrintDraft) {
-    d.routing.default_seen = d.printers.iter().find(|p| p.default).map(|p| p.name.clone());
+    d.routing.default_seen = d.routing.default_printer.clone();
 }
 
-/// The choices kept in the app's settings.
-pub(crate) fn persist(routing: &PrintRouting, settings: &mut serde_json::Value) {
-    if let Some(printer) = &routing.default_seen {
-        settings["print_default_seen"] = serde_json::json!(printer);
+/// Printer rules… : Print closes and Preferences opens at the rules. Whether `action` was it.
+pub(crate) fn open_rules(app: &mut PdfCraftApp, ctx: &egui::Context, action: &str) -> bool {
+    if action != OPEN_RULES {
+        return false;
     }
-    if routing.note_shown {
-        settings["print_default_note_shown"] = serde_json::Value::Bool(true);
-    }
+    app.dialogs.cancel::<craft::print::ui::HostedPrint>(ctx);
+    app.open_preferences_at(super::print_rules_ui::PAGE);
+    true
 }
 
-/// Read back what [`persist`] kept. Anything malformed is ignored.
-pub(crate) fn restore(routing: &mut PrintRouting, settings: &serde_json::Value) {
-    if let Some(printer) = settings["print_default_seen"].as_str() {
-        routing.default_seen = Some(printer.to_string());
-    }
-    if let Some(shown) = settings["print_default_note_shown"].as_bool() {
-        routing.note_shown = shown;
-    }
+fn lbl(text: impl Into<String>) -> Label {
+    Label::from(text.into())
 }
 
-/// The reason line, under the printer and paper.
-pub(crate) fn panel(ui: &mut egui::Ui, d: &mut PrintDraft, t: &Tokens) {
-    if !d.routing.active {
+/// A line the dialog says, under `key`.
+fn note(key: impl Into<String>, text: impl Into<String>) -> Param {
+    Param::read_only_text(key, Label::default(), lbl(text)).full_width()
+}
+
+/// A push button that files `action` as the dialog's action.
+fn button(key: impl Into<String>, action: String, text: String) -> Param {
+    let caption = lbl(text);
+    Param::custom(key, Label::default(), move |ui, _, cx| {
+        let shown = Button::new(caption.clone()).id_salt(action.as_str()).show(ui);
+        if clicked(&shown) {
+            cx.request_action(action.clone());
+        }
+        shown.response
+    })
+    .full_width()
+}
+
+/// The dialog's rows for the printer rules: why this printer and paper, the jobs of mixed sizes,
+/// and the warning before a job goes against the rules. `None` when the rules aren't followed.
+pub(crate) fn section(d: &PrintDraft) -> Option<PrintSection> {
+    let r = &d.routing;
+    if !r.active {
+        return None;
+    }
+    let mut params = Vec::new();
+    if let Some(reason) = &r.reason {
+        params.push(note("atlas.reason", reason.as_str()));
+    }
+    if let Some(swap) = &r.paper_swap {
+        params.push(note("atlas.swap", swap.note()));
+    }
+    if r.must_choose && d.printer_picked {
+        params.push(note("atlas.chosen", "You chose this printer for this job."));
+    }
+    if let Some(problem) = &r.rules_problem {
+        params.push(note("atlas.problem", problem.as_str()));
+    }
+    if let Some(default_note) = &r.default_note {
+        params.push(note("atlas.default_note", default_note.as_str()));
+    }
+    mixed_rows(d, &mut params);
+    if let Some(conflict) = &r.conflict {
+        params.push(note("atlas.conflict", conflict.message.as_str()));
+        if let Some(label) = conflict.fix_label() {
+            params.push(button("atlas.fix_button", FIX.to_string(), label));
+        }
+    }
+    if !conflicts(r).is_empty() {
+        let label = if splitting(d) { format!("Send {} jobs anyway", r.rows.len()) } else { "Print anyway".to_string() };
+        params.push(Param::new(ANYWAY, lbl(label), ParamKind::bool(false)).tooltip(lbl("Send the job as it is, against the printer rules")));
+    }
+    let section = PrintSection::new(lbl("Printer rules"), params).button(OPEN_RULES, lbl("Printer rules…"), true);
+    Some(section)
+}
+
+/// The mixed-size breakdown: one row per size with its printer and paper, or the choice to put
+/// every page on one paper.
+fn mixed_rows(d: &PrintDraft, params: &mut Vec<Param>) {
+    let r = &d.routing;
+    if !r.plan.is_mixed() {
         return;
     }
-    ui.add_space(4.0);
-    if let Some(reason) = &d.routing.reason {
-        ui.label(egui::RichText::new(reason.as_str()).strong());
+    let jobs = r.plan.groups.len();
+    let mut options = Vec::new();
+    if r.plan.can_split() {
+        options.push(("split".to_string(), lbl(format!("Send each size to its printer ({jobs} separate jobs)"))));
+    } else {
+        params.push(note(
+            "atlas.too_many",
+            format!("These pages have too many sizes to send apart ({jobs}). Choose one paper for them all, or print fewer pages."),
+        ));
     }
-    if let Some(swap) = &d.routing.paper_swap {
-        ui.label(swap.note());
+    options.push(("one".to_string(), lbl("Print every page on one paper")));
+    let current = if r.split { "split" } else { "one" };
+    let mut jobs_row = Param::new(JOBS, lbl("Mixed page sizes"), ParamKind::radio(options, Some(current.to_string())));
+    if r.plan.can_split() && d.handling != Handling::Size {
+        jobs_row = jobs_row.disabled_option("split", lbl("Booklets, posters and pages per sheet print as one job on one paper"));
     }
-    if d.routing.must_choose && d.printer_picked {
-        ui.label(egui::RichText::new("You chose this printer for this job.").small().color(t.text_muted));
+    params.push(jobs_row);
+    if !r.split {
+        params.push(note(
+            "atlas.one_paper",
+            "Pages of other sizes are scaled or cut to fit that paper, as Page Sizing & Handling says. The paper shown is the last one used.",
+        ));
+        return;
     }
-    if let Some(problem) = &d.routing.rules_problem {
-        ui.label(egui::RichText::new(problem.as_str()).small().color(t.text_muted));
+    for (i, (group, row)) in r.plan.groups.iter().zip(&r.rows).enumerate() {
+        let size = group.size_name();
+        params.push(Param::section(lbl(format!("{} {size}", print_rules::page_count(group.pages.len())))));
+        let current = row.printer.clone().unwrap_or_default();
+        let mut printers: Vec<(String, Label)> = Vec::new();
+        if current.is_empty() {
+            printers.push((String::new(), lbl("Choose a printer…")));
+        }
+        printers.extend(r.printers.iter().map(|name| (name.clone(), lbl(name.as_str()))));
+        if !current.is_empty() && !r.printers.contains(&current) {
+            printers.push((current.clone(), lbl(format!("{current} (not installed)"))));
+        }
+        let mut printer = Param::new(row_key(i, "printer"), lbl(format!("Printer for {size}")), ParamKind::choice(printers, Some(current.clone())));
+        if current.is_empty() {
+            printer = printer.disabled_option("", lbl("Choose the printer for this size"));
+        }
+        params.push(printer);
+        let offered = printer_papers::offered_papers(&r.printer_papers, row.printer.as_deref(), row.paper);
+        let papers = offered.iter().filter_map(|i| PAPERS.get(*i)).map(|(name, _)| (name.to_string(), lbl(*name))).collect();
+        let shown = PAPERS.get(row.paper).map_or(String::new(), |(name, _)| name.to_string());
+        params.push(Param::new(row_key(i, "paper"), lbl(format!("Paper for {size}")), ParamKind::choice(papers, Some(shown))));
+        if row.swapped {
+            params.push(note(row_key(i, "swap"), printer_papers::note(row.wanted, row.paper, !r.layout_changed)));
+        }
+        if row.printer.is_none() || group.paper.is_none() {
+            params.push(note(row_key(i, "reason"), row.reason.as_str()));
+        }
+        if let Some(conflict) = &row.conflict {
+            params.push(note(row_key(i, "conflict"), conflict.message.as_str()));
+            if let Some(label) = conflict.fix_label() {
+                params.push(button(row_key(i, "fix"), format!("{FIX}.{i}"), label));
+            }
+        }
     }
-    if let Some(note) = &d.routing.default_note {
-        ui.label(egui::RichText::new(note.as_str()).small().color(t.text_muted));
+    if !r.layout_changed {
+        params.push(note("atlas.wide", "Wide-format sizes print at Actual size until you change Size. Others follow Size."));
     }
-    mixed_panel(ui, d, t);
-    if ui.small_button("Printer rules…").on_hover_text("Choose which printer each paper size goes to").clicked() {
-        d.routing.open_rules = true;
+    params.push(note("atlas.jobs_note", format!("Print sends {} jobs, one for each size.", r.rows.len())));
+}
+
+/// The values of the rules' rows, for the dialog's fields.
+pub(crate) fn fields(d: &PrintDraft, f: &mut DialogFields) {
+    let r = &d.routing;
+    if !r.active {
+        return;
     }
+    f.set(JOBS, if r.split { "split" } else { "one" });
+    for (i, row) in r.rows.iter().enumerate() {
+        f.set(row_key(i, "printer"), row.printer.clone().unwrap_or_default());
+        f.set(row_key(i, "paper"), PAPERS.get(row.paper).map_or(String::new(), |(name, _)| name.to_string()));
+    }
+    f.set(ANYWAY, r.anyway.is_some());
 }
 
 #[cfg(test)]

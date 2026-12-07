@@ -131,7 +131,9 @@ impl PdfCraftApp {
     /// The user's persistent state as the typed settings the store writes. Local only.
     pub fn settings_snapshot(&self) -> PdfCraftSettings {
         let trusted: Vec<String> = self.session.trusted_certificates().iter().map(pdfcraft_engine::sign::x509::to_pem).collect();
-        let d = &self.print_draft;
+        // Atlas fork: what the printer rules preselected isn't the paper or the sizing last used.
+        let remembered = crate::atlas::print_routing::remembered(&self.print_draft);
+        let d = &remembered;
         let size = d.paper_size();
         let layout = settings::Layout {
             reopen_last_session: Some(self.reopen_last_session),
@@ -173,6 +175,9 @@ impl PdfCraftApp {
             binding: Some(print_names::binding(d.binding).to_string()),
             as_image: Some(d.as_image),
             dpi: Some(d.dpi),
+            // Atlas fork: the printer rules' note about the default printer.
+            print_default_seen: d.routing.default_seen.clone(),
+            print_default_note_shown: Some(d.routing.note_shown),
         };
         let behavior = settings::Behavior {
             default_page_gaps: Some(self.view_defaults.page_gaps),
@@ -461,6 +466,8 @@ impl PdfCraftApp {
         if let Some(dpi) = p.dpi.filter(|d| print_ui::IMAGE_DPI.contains(d)) {
             draft.dpi = dpi;
         }
+        // Atlas fork: the printer rules' note about the default printer.
+        crate::atlas::print_routing::restore(&mut draft.routing, p);
     }
 
     /// Switches for reopening, window chrome and file watching.

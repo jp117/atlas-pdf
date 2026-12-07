@@ -67,6 +67,10 @@ pub struct Print {
     pub binding: Option<String>,
     pub as_image: Option<bool>,
     pub dpi: Option<f64>,
+    /// Atlas fork: the default printer when a job was last sent, and whether the note about
+    /// Windows moving it was shown (the printer rules).
+    pub print_default_seen: Option<String>,
+    pub print_default_note_shown: Option<bool>,
 }
 
 impl Print {
@@ -688,6 +692,9 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             binding: r.string("binding"),
             as_image: r.bool("as_image"),
             dpi: r.f64("dpi"),
+            // Atlas fork: the printer rules' note about the default printer.
+            print_default_seen: r.string("print_default_seen"),
+            print_default_note_shown: r.bool("print_default_note_shown"),
         }
     };
 

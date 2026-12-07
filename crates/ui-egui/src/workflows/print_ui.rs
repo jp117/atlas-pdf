@@ -281,6 +281,18 @@ impl PdfCraftApp {
         }
     }
 
+    /// Atlas fork: read the printer list the way Print does, for Preferences ▸ Printer rules.
+    /// `poll_print` records a list read in the background when it arrives.
+    pub(crate) fn refresh_printers_for_rules(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.printer_source.is_some() {
+            drop(self.list_printers());
+            return;
+        }
+        let list = listed_printers();
+        self.record_listed(&list);
+    }
+
     /// Read the printer list in the background off the GUI thread. The offered list is sent on
     /// the returned channel for the dialog to take (`HostedPrint::listen`); `poll_print` records
     /// the spooler's own list. A job that died closes the channel.
@@ -338,7 +350,8 @@ impl PdfCraftApp {
             if d.printer.as_deref() == Some(printer.as_str()) {
                 d.apply_printer_papers(papers);
                 d.resolve_setup_paper();
-                if !d.paper_overridden && d.pending_setup_paper.is_none() {
+                // Atlas fork: not while the printer rules choose the paper.
+                if !d.paper_overridden && d.pending_setup_paper.is_none() && !d.routing.active {
                     d.apply_default_paper(default_paper);
                 }
             }
@@ -386,7 +399,8 @@ impl PdfCraftApp {
             }
             d.resolve_setup_paper();
             d.pending_setup_paper = None;
-            if !d.paper_overridden && default_paper.is_some() {
+            // Atlas fork: not while the printer rules choose the paper.
+            if !d.paper_overridden && default_paper.is_some() && !d.routing.active {
                 d.apply_default_paper(default_paper);
             }
         }
@@ -397,6 +411,10 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn receive_list(&mut self, list: Vec<spool::Printer>) {
         self.record_listed(&list);
+        // Atlas fork: the printer rules choose again with the new list, in the dialog's pass.
+        if self.print_draft.routing.active {
+            return;
+        }
         let printers = self.print_tasks.listed.clone();
         let d = &mut self.print_draft;
         // A picked printer that is no longer listed falls back to the default too.
@@ -423,6 +441,8 @@ impl PdfCraftApp {
 
     /// Pick up a printer list, driver options or a spooled job that finished (each frame).
     pub(crate) fn poll_print(&mut self) {
+        // Atlas fork: which papers the selected printers take.
+        crate::atlas::printer_papers::poll_reads(self);
         #[cfg(target_arch = "wasm32")]
         self.poll_web_print();
         #[cfg(not(target_arch = "wasm32"))]
@@ -537,8 +557,13 @@ impl PdfCraftApp {
         if let Some(error) = &self.print_draft.driver_settings_error {
             return Err(error.clone());
         }
+        // Atlas fork: no job until the person has chosen what the printer rules couldn't.
+        if let Some(reason) = crate::atlas::print_routing::refusal(&self.print_draft) {
+            return Err(reason.to_string());
+        }
         let discovering = self.dialogs.get::<HostedPrint>().is_some_and(|p| p.state().discovering());
-        if still_looking(&self.print_draft, discovering) || self.print_draft.papers_loading() {
+        // Atlas fork: while the printer rules choose the paper, the driver's default isn't waited for.
+        if still_looking(&self.print_draft, discovering) || (self.print_draft.papers_loading() && !self.print_draft.routing.active) {
             return Err(tl!("Looking for printers…").to_string());
         }
         // What's typed in a form field is part of what's printed (#166).
@@ -556,12 +581,19 @@ impl PdfCraftApp {
                 self.read_label_crops(id);
             }
         }
+        // Atlas fork: mixed page sizes can go out as one job per size (after Will Print, whose
+        // changes are printed).
+        if let Some(sent) = crate::atlas::print_routing::print_split(self) {
+            return sent;
+        }
         let Some(doc) = self.session.get(id) else { return Err(tl!("There is no document to print.").to_string()) };
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
         // `settings` words its errors for the person already.
         let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
         let name = doc.name.clone();
         let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
+        // Atlas fork: the printer rules note the default printer as the job leaves.
+        crate::atlas::print_routing::before_send(&mut self.print_draft);
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {
             #[cfg(target_arch = "wasm32")]
@@ -593,8 +625,9 @@ impl PdfCraftApp {
     /// resolution first, which can take minutes for a long document. The dialog closes at once,
     /// the progress card counts the sheets as they reach the spooler, and the spooler's answer
     /// arrives as a notice.
+    /// Atlas fork: crate-visible, for the printer rules' one job per size.
     #[cfg(not(target_arch = "wasm32"))]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job) -> Result<PrintStart, String> {
+    pub(crate) fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
         let count = Arc::new(super::job_count::JobCount::default());
@@ -626,8 +659,9 @@ impl PdfCraftApp {
     }
 
     /// A browser has no spooler: `submit` answers at once.
+    /// Atlas fork: crate-visible, for the printer rules' one job per size.
     #[cfg(target_arch = "wasm32")]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job) -> Result<PrintStart, String> {
+    pub(crate) fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
         self.report_print_job(&printer, Ok(msg));
         Ok(PrintStart::Sent)
@@ -775,7 +809,8 @@ pub(crate) fn preview_rasters(
 ) -> Vec<(usize, f32)> {
     let Some(pane) = paper_px.filter(|p| p.x.is_finite() && p.y.is_finite() && p.x >= 1.0 && p.y >= 1.0) else { return Vec::new() };
     let Ok(settings) = d.settings(sizes.len(), labels) else { return Vec::new() };
-    let Ok(sheets) = print::layout(sizes, &settings) else { return Vec::new() };
+    // Atlas fork: per size when the sizes go out separately.
+    let Ok(sheets) = crate::atlas::print_routing::sheets_to_print(d, sizes, &settings) else { return Vec::new() };
     if sheets.is_empty() {
         return Vec::new();
     }

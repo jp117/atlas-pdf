@@ -76,6 +76,8 @@ mod prepare;
 mod print;
 mod print_custom_paper_names;
 mod print_late_printer_list;
+// Atlas fork: the Print dialog following the printer rules.
+mod print_rules;
 mod properties_session;
 mod protect;
 mod reading_colors;

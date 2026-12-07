@@ -415,6 +415,10 @@ fn date_language_picker_name(ctx: &egui::Context, l: &pdfcraft_engine::dates::Da
 impl PreferencesModel for Prefs<'_> {
     fn pages(&self) -> Vec<PageSpec<'_>> {
         vec![self.general_page(), self.appearance_page(), self.documents_page(), self.comment_page(), self.fill_sign_page(), self.javascript_page()]
+            .into_iter()
+            // Atlas fork: Preferences ▸ Printer rules, which paper goes to which printer.
+            .chain(crate::atlas::print_rules_ui::page(self.app))
+            .collect()
     }
 
     fn set(&mut self, key: &str, value: PrefValue) {
@@ -524,6 +528,11 @@ impl PreferencesModel for Prefs<'_> {
     }
 
     fn custom_page(&mut self, ui: &mut Ui, page: &str) -> bool {
+        // Atlas fork: the printer rules save each change themselves, outside the draft.
+        if page == crate::atlas::print_rules_ui::PAGE {
+            crate::atlas::print_rules_ui::show(ui, self.app);
+            return false;
+        }
         if page != "appearance" {
             return false;
         }
@@ -589,6 +598,8 @@ impl PreferencesModel for Prefs<'_> {
                 d.date_language = fresh.date_language;
             }
             "javascript" => d.javascript = fresh.javascript,
+            // Atlas fork: the printer rules' Reset puts back the starting rules, saved at once.
+            crate::atlas::print_rules_ui::PAGE => crate::atlas::print_rules_ui::restore_starter(self.app),
             _ => {}
         }
     }

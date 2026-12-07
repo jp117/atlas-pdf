@@ -17,12 +17,19 @@
 //!
 //! The Layers panel comes in through `panels/layers.rs`, whose body it replaces (`layers_panel`).
 //!
-//! The printer rules, page drops and torn-off tabs (`print_*`, `printer_papers`, `page_drop`,
-//! `tear_off`) come back with their own ports onto PdfCraft 0.23.2, each adding its module and its
-//! state below.
+//! The printer rules (`print_routing`, `print_rules_ui`, `printer_papers`) come in through the Print
+//! dialog's pass (`workflows/print_ui/dialog.rs`), its rows (`print_ui/body.rs`), its draft
+//! (`print_ui/draft.rs`), the print tasks (`workflows/print_ui.rs`), the saved settings
+//! (`app/settings.rs`, `app/prefs.rs`) and the Preferences pages (`dialogs/preferences.rs`).
+//!
+//! Page drops and torn-off tabs (`page_drop`, `tear_off`) come back with their own ports onto
+//! PdfCraft 0.23.2, each adding its module and its state below.
 
 mod layers_panel;
 mod menu_room;
+pub(crate) mod print_routing;
+pub(crate) mod print_rules_ui;
+pub(crate) mod printer_papers;
 mod takeoff_panel;
 mod takeoff_tool;
 #[cfg(not(target_arch = "wasm32"))]
@@ -58,6 +65,8 @@ pub(crate) struct AtlasState {
     panel: takeoff_panel::PanelState,
     /// The Layers panel's search, grouping and open groups, per document.
     layers: std::collections::HashMap<DocId, layers_panel::ViewState>,
+    /// The printer rules the Print dialog follows, and Preferences edits.
+    pub(crate) print: print_routing::PrintRulesState,
     /// The update check, and an installed copy's updater.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) updates: updates::UpdateState,

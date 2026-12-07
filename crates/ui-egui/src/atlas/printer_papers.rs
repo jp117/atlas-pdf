@@ -77,7 +77,19 @@ pub(crate) fn offered(d: &PrintDraft) -> Vec<usize> {
     offered_papers(&d.routing.printer_papers, d.printer.as_deref(), d.paper)
 }
 
-/// Each frame of the dialog: ask about the printers selected, and keep their papers to what they take.
+/// Keep, of the standard sizes in the Paper list, only what the dialog's printer takes. The sizes
+/// its driver adds and custom papers stay.
+pub(crate) fn keep_offered<L>(d: &PrintDraft, papers: &mut Vec<(String, L)>) {
+    let offered = offered(d);
+    papers.retain(|(name, _)| PAPERS.iter().position(|(paper, _)| paper == name).is_none_or(|paper| offered.contains(&paper)));
+}
+
+/// The paper that prints the page at 100%: none when it is a standard size this printer doesn't take.
+pub(crate) fn matching_paper(d: &PrintDraft, page: (f64, f64)) -> Option<usize> {
+    d.matching_paper(page).filter(|paper| *paper >= PAPERS.len() || offered(d).contains(paper))
+}
+
+/// Each pass of the dialog: ask about the printers selected, and keep their papers to what they take.
 pub(super) fn fit(d: &mut PrintDraft) {
     ask(d);
     if d.routing.split {
@@ -178,7 +190,7 @@ pub(super) fn reads_on_open(app: &mut PdfCraftApp) -> BTreeMap<String, PaperRead
     reads
 }
 
-/// Start the reads the dialog asked for and pick up those that finished (each frame). Only the
+/// Start the reads the dialog asked for and pick up those that finished (each pass). Only the
 /// desktop app's rules file means real printers: otherwise nothing can say.
 pub(crate) fn poll_reads(app: &mut PdfCraftApp) {
     let wanted = std::mem::take(&mut app.print_draft.routing.papers_to_read);
@@ -211,7 +223,7 @@ pub(crate) fn poll_reads(app: &mut PdfCraftApp) {
 fn start_read(app: &mut PdfCraftApp, printer: String) {
     let real = matches!(app.atlas.print.source, Some(super::print_routing::RulesSource::File(_)));
     let (tx, rx) = std::sync::mpsc::channel();
-    let wake = crate::print_ui::WakeOnExit(app.ctx.clone());
+    let wake = WakeOnExit(app.print_tasks.wake.clone());
     let name = printer.clone();
     let spawned = real.then(|| {
         std::thread::Builder::new().name("printer papers".into()).spawn(move || {
@@ -230,6 +242,17 @@ fn start_read(app: &mut PdfCraftApp, printer: String) {
     }
 }
 
+/// Wakes the app when the read ends, however it ends.
+#[cfg(not(target_arch = "wasm32"))]
+struct WakeOnExit(craft::host::Wake);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for WakeOnExit {
+    fn drop(&mut self) {
+        self.0.wake();
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn start_read(app: &mut PdfCraftApp, printer: String) {
     app.print_draft.routing.printer_papers.insert(printer, PaperRead::Unknown);
@@ -238,7 +261,6 @@ fn start_read(app: &mut PdfCraftApp, printer: String) {
 #[cfg(test)]
 mod tests {
     use pdfcraft_atlas::print_rules::{PrinterRules, paper_named};
-    use pdfcraft_engine::print::spool;
 
     use super::super::print_routing::{self, update};
     use super::*;
@@ -272,10 +294,8 @@ mod tests {
         let mut d = PrintDraft::default();
         d.routing.active = true;
         d.routing.rules = PrinterRules::starter();
-        d.printers_loading = false;
-        d.printers = [HP, CANON_C, CANON_D, OTHER]
-            .map(|name| spool::Printer { name: name.to_string(), description: String::new(), default: name == HP, two_sided: None })
-            .to_vec();
+        d.routing.printers = [HP, CANON_C, CANON_D, OTHER].map(str::to_string).to_vec();
+        d.routing.default_printer = Some(HP.to_string());
         let reads = &mut d.routing.printer_papers;
         reads.insert(HP.to_string(), known_papers(&[LETTER, LEGAL], LETTER));
         let drawing_sizes = [LETTER, LEGAL, TABLOID, ARCH_C, ARCH_D];

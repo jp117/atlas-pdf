@@ -732,6 +732,10 @@ fn app_creator<'a>(
         #[cfg(any(target_os = "windows", target_os = "linux"))]
         atlas_install::attach(&mut app);
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
+        // Atlas fork: the Print dialog follows the printer rules.
+        if let Some(file) = pdfcraft_atlas::print_rules::app_file() {
+            app.use_print_rules_file(file);
+        }
         app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));
         // The native menu bar. Its Quit (⌘Q) closes the window rather than ending the process as

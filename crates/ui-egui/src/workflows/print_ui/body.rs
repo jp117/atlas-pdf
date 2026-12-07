@@ -160,6 +160,8 @@ fn handling_tabs(d: &PrintDraft) -> Param {
 /// none.
 pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area: bool, no_printers: bool) -> Vec<PrintSection> {
     let mut sections = vec![paper_section(d, sizes, units, no_printers)];
+    // Atlas fork: why this printer and paper, the jobs of mixed sizes and the printer rules' warning.
+    sections.extend(crate::atlas::print_routing::section(d));
     if d.show_driver_options
         && let Some(section) = driver_section(d)
     {
@@ -190,6 +192,8 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
     // Each paper is keyed by its name, which no two papers share: a list that changes under the
     // dialog (a printer's own sizes arriving) leaves a pick on the paper it named.
     let mut papers: Vec<(String, Label)> = d.papers.iter().map(|(name, _)| (name.clone(), lbl(tl!(name)))).collect();
+    // Atlas fork: of the standard sizes, only what this printer takes.
+    crate::atlas::printer_papers::keep_offered(d, &mut papers);
     // The line between the standard sizes and the custom ones falls before the first custom size.
     let mut separator = papers.len();
     papers.extend(d.custom_papers.iter().map(|p| (p.name.clone(), lbl(format!("{} ({})", p.name, units.size(p.width, p.height))))));
@@ -218,7 +222,9 @@ fn paper_section(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, no_printers:
     buttons.push(("paper.setup", lbl(tl!("Page Setup…")), has_printer && spool::HAS_PRINTER_PREFERENCES, Some(lbl(page_setup_tip))));
     let source = sizes.get(d.current_page).copied();
     if let Some(source) = source {
-        buttons.push(("paper.match", lbl(tl!("Match page at 100%")), d.matching_paper(source).is_some(), None));
+        // Atlas fork: a standard paper this printer doesn't take can't be matched on it.
+        let matched = crate::atlas::printer_papers::matching_paper(d, source).is_some();
+        buttons.push(("paper.match", lbl(tl!("Match page at 100%")), matched, None));
     }
     let mut params = vec![paper, button_row("paper_actions", Label::default(), buttons)];
 
@@ -479,6 +485,8 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
             f.set(driver_key(&o.key), d.driver_choices.get(&o.key).unwrap_or(&o.default).clone());
         }
     }
+    // Atlas fork: the printer rules' rows.
+    crate::atlas::print_routing::fields(d, &mut f);
     f
 }
 

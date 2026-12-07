@@ -53,6 +53,8 @@ mod hotbar;
 mod panels;
 // Atlas fork: Atlas PDF's own code (the takeoff tools and panel, and the desktop updater).
 mod atlas;
+// Atlas fork: the printer rules' state in the Print draft.
+pub use atlas::print_routing::{JobRow, PrintRouting};
 pub mod panes;
 pub mod tab_group;
 pub use print_ui::{

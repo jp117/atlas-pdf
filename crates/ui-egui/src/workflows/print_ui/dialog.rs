@@ -118,9 +118,14 @@ impl PdfCraftApp {
             custom_new: None,
             ..keep
         };
+        // Atlas fork: the printer rules choose from here. While they do, they choose the paper too.
+        crate::atlas::print_routing::on_open(self);
         if changed {
             self.print_draft.change_printer_papers();
-            self.print_draft.apply_setup();
+            // Atlas fork: the printer's remembered setup doesn't replace what the printer rules choose.
+            if !self.print_draft.routing.active {
+                self.print_draft.apply_setup();
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(p) = printer {
@@ -214,6 +219,8 @@ impl PdfCraftApp {
         let paper_px = dialog.take_paper_px();
         let ok = dialog.take_ok();
         let no_printers = dialog.state().printers.is_empty() && !dialog.state().discovering();
+        // Atlas fork: the printer rules read the dialog's printer list.
+        crate::atlas::print_routing::see_printers(&mut self.print_draft, dialog.state());
         if refresh {
             self.refresh_printers();
         }
@@ -234,6 +241,8 @@ impl PdfCraftApp {
             d.printer_picked = true;
         }
         body::draft_from_fields(d, &fields, &edited);
+        // Atlas fork: the printer rules choose the printer and paper, and take their own rows and fixes.
+        let ruled = crate::atlas::print_routing::follow(d, &before, chosen.is_some(), (&fields, &edited), action.as_deref(), &sizes, &labels);
         let printer_changed = d.printer != before;
         if printer_changed {
             d.driver_settings = None;
@@ -242,7 +251,10 @@ impl PdfCraftApp {
             d.driver_error = None;
             // What this printer was last printed with (#2001).
             d.change_printer_papers();
-            d.apply_setup();
+            // Atlas fork: the printer's remembered setup doesn't replace what the printer rules choose.
+            if !ruled {
+                d.apply_setup();
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         if printer_changed && let Some(p) = self.print_draft.printer.clone() {
@@ -250,6 +262,10 @@ impl PdfCraftApp {
         }
 
         if let Some(action) = action {
+            // Atlas fork: Printer rules… leaves Print for Preferences.
+            if crate::atlas::print_routing::open_rules(self, ctx, &action) {
+                return;
+            }
             self.print_action(&action, &sizes);
         }
         if settings_clicked {
@@ -268,7 +284,8 @@ impl PdfCraftApp {
         // The layout, once per pass; the sheet index is clamped here.
         let d = &mut self.print_draft;
         let settings_result = d.settings(sizes.len(), &labels);
-        let laid = settings_result.as_ref().ok().map(|s| print::layout(&sizes, s));
+        // Atlas fork: per size when the sizes go out separately, so the preview shows each on its paper.
+        let laid = settings_result.as_ref().ok().map(|s| crate::atlas::print_routing::sheets_to_print(d, &sizes, s));
         // Creep within its field's range can still be too much for a thick booklet.
         let too_much_creep = d.handling == Handling::Booklet && d.creep > 0.0 && matches!(laid, Some(Err(_)));
         let sheets = laid.and_then(Result::ok).unwrap_or_default();
@@ -288,7 +305,10 @@ impl PdfCraftApp {
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
         // Print waits while the page range or another setting names no job.
-        let settings_valid = settings_result.is_ok() && self.print_draft.driver_settings_error.is_none();
+        // Atlas fork: and not while the printer rules wait for a printer, or for Print anyway.
+        let settings_valid = settings_result.is_ok()
+            && self.print_draft.driver_settings_error.is_none()
+            && !crate::atlas::print_routing::blocks_print(&self.print_draft);
         let d = &self.print_draft;
         let new_fields = body::fields_from_draft(d);
         let sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);
@@ -303,6 +323,10 @@ impl PdfCraftApp {
         }
         // `apply_setup` can change two-sided; the dialog's other settings were just read from it.
         dialog.state_mut().settings.duplex = duplex;
+        // Atlas fork: the printer the printer rules chose, in the panel.
+        if let Some(destination) = crate::atlas::print_routing::destination(&self.print_draft) {
+            dialog.state_mut().settings.destination = destination;
+        }
         dialog.set_sections(sections);
         dialog.set_sheet(sheet);
         dialog.set_preview_pager(pager);
@@ -366,7 +390,8 @@ impl PdfCraftApp {
                 d.paper_overridden = true;
             }
             "paper.match" => {
-                if let Some(paper) = sizes.get(d.current_page).and_then(|&source| d.matching_paper(source)) {
+                // Atlas fork: a standard paper this printer doesn't take can't be matched on it.
+                if let Some(paper) = sizes.get(d.current_page).and_then(|&source| crate::atlas::printer_papers::matching_paper(d, source)) {
                     d.pending_setup_paper = None;
                     d.paper = paper;
                     d.paper_overridden = true;
