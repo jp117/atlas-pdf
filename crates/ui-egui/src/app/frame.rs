@@ -1,30 +1,29 @@
-use super::*;
+use super::PdfCraftApp;
+
+use craft::ui::runtime::frame::FrameInput;
+use craft::ui::shell::embed;
 
 impl PdfCraftApp {
-    /// Draw the running job's progress card and pass a Cancel click on to the job.
-    pub(super) fn show_progress(&mut self, ctx: &egui::Context) {
-        if widgets::progress_notice(self, ctx) {
-            self.cancel_optimize();
-            self.cancel_scan_clean();
+    /// The app's part of [`eframe::App::raw_input_hook`], before egui reads the frame's input:
+    /// the runtime hands over what it gathered since the last frame (the commands fired) and takes this frame's root values,
+    /// command states and host. eframe calls the hook once per frame, before the first pass, so
+    /// a second pass of the same frame runs on what this call set and fires nothing twice.
+    pub(super) fn prepare_raw_input(&mut self, ctx: &egui::Context, _raw: &mut egui::RawInput) {
+        // Preferences and the control channel only change `title_bar_choice`; the window follows on the
+        // next frame. Asking the policy again when nothing changed would re-read the platform each frame.
+        if self.applied_title_bar != Some(self.title_bar_choice) {
+            self.applied_title_bar = Some(self.title_bar_choice);
+            self.set_title_bar_choice(ctx, self.title_bar_choice);
         }
-    }
-
-    pub(super) fn sync_theme(&mut self, ctx: &egui::Context) {
-        #[cfg_attr(not(target_os = "linux"), expect(unused_mut))]
-        let mut system = ctx.system_theme().map(|theme| theme == egui::Theme::Dark);
-        #[cfg(target_os = "linux")]
-        {
-            let active = self.theme_preference == ThemePreference::System;
-            if self.desktop_theme_enabled && active && self.desktop_theme.is_none() {
-                let ctx = ctx.clone();
-                self.desktop_theme = Some(pdfcraft_platform::desktop_theme::DesktopTheme::start(move || ctx.request_repaint()));
+        self.control_before_input(ctx);
+        embed::before_input(ctx, |output| {
+            for fired in &output.fired {
+                self.run_fired(ctx, fired);
             }
-            if let Some(desktop) = &self.desktop_theme {
-                desktop.set_active(active);
-                // The standard portal supplies Linux desktop appearance. No preference
-                // must clear an earlier answer rather than retaining stale dark chrome.
-                system = desktop.get().map(|appearance| appearance == pdfcraft_platform::desktop_theme::DesktopAppearance::Dark);
+            for declined in &output.declined {
+                self.run_declined(declined);
             }
+<<<<<<< HEAD
         }
         let kind = self.theme_preference.resolve(system, ThemeKind::Light);
         if kind != self.theme {
@@ -162,53 +161,26 @@ mod panel_migration_tests {
             migrate_panel_state(ui);
             new_id = Some(ui.scope_id().with_salt(egui::IdSalt::new("rail")));
             migrated = egui::PanelState::load(ui.ctx(), new_id.expect("an id"));
+=======
+            self.sync_host_locale();
+            let commands = crate::commands::catalog::command_input(self, ctx);
+            FrameInput::new(self.root_env(ctx)).commands(commands).host(self.host.clone())
+>>>>>>> v0.23.2
         });
-        output.drop_without_applying_deltas();
-        let migrated = migrated.expect("the 0.36 panel width migrates to the 0.37 key");
-        assert!((migrated.size().x - 287.0).abs() <= 1.0, "width survives: {:?}", migrated.size());
-        assert_eq!(new_id.unwrap(), ctx.viewport_id().root_ui_id().with_salt(egui::IdSalt::new("rail")));
-        assert!(egui::PanelState::load(&ctx, old).is_some(), "the old key stays for rollback");
+        self.last_frame_active = self.active_ids().map(|(_, id)| id);
     }
 
-    /// A synthetic nested panel is keyed from its own parent `Ui`, not the root.
-    /// Migrating it at the root would silently miss its 0.36 state; the fixture uses
-    /// legacy rail names but does not model the current shared rail implementation.
-    #[test]
-    fn nested_panel_state_migrates_from_its_actual_parent_ui() {
-        let ctx = egui::Context::default();
-        let old = egui::Id::unique("rail-nav");
-        ctx.data_mut(|d| d.insert_persisted(old, state(140.0)));
-        let mut nested_id = None;
-        let mut migrated = None;
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            egui::Panel::right("rail").resizable(false).exact_size(48.0).show(ui, |ui| {
-                migrate_panel_state_from(ui, "rail-nav");
-                // The key egui will use for the nested panel shown in this same Ui.
-                let key = ui.scope_id().with_salt(egui::IdSalt::new("rail-nav"));
-                nested_id = Some(key);
-                migrated = egui::PanelState::load(ui.ctx(), key);
-                egui::Panel::bottom("rail-nav").resizable(false).show(ui, |_ui| {});
-            });
-        });
-        output.drop_without_applying_deltas();
-        let migrated = migrated.expect("the nested 0.36 state migrates to its parent-scoped key");
-        assert_eq!(migrated.size().x, 140.0);
-        assert_ne!(nested_id.unwrap(), ctx.viewport_id().root_ui_id().with_salt(egui::IdSalt::new("rail-nav")), "the nested key is not the root key");
-    }
-
-    /// The one-time copy must never overwrite state a 0.37 run has already stored.
-    #[test]
-    fn migration_does_not_replace_a_037_panel_state() {
-        let ctx = egui::Context::default();
-        let old = egui::Id::unique("rail");
-        let new = ctx.viewport_id().root_ui_id().with_salt(egui::IdSalt::new("rail"));
-        ctx.data_mut(|d| {
-            d.insert_persisted(old, state(287.0));
-            d.insert_persisted(new, state(412.0));
-        });
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| migrate_panel_state(ui));
-        output.drop_without_applying_deltas();
-        let kept = egui::PanelState::load(&ctx, new).expect("the 0.37 state");
-        assert_eq!(kept.size().x, 412.0);
+    fn sync_host_locale(&mut self) {
+        let Some(catalogs) = self.host.i18n() else { return };
+        let language = crate::i18n::Lang::from_pref(&self.language);
+        let date_language = self.session.date_language().unwrap_or(language.code());
+        if self.host_date_language.as_deref() != Some(date_language) {
+            catalogs.set_dates(craft_i18n::DateFormat::new(&craft_i18n::Region::from_tag(date_language)));
+            self.host_date_language = Some(date_language.to_string());
+        }
+        let lang = catalogs.from_code(language.code()).unwrap_or(craft_i18n::Lang::EN);
+        if self.host.lang() != lang {
+            self.host = std::sync::Arc::new(self.host.with_lang(lang));
+        }
     }
 }

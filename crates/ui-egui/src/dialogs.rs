@@ -1,105 +1,54 @@
-//! Modal dialogs: Document Properties, Keyboard Shortcuts, About (with the Contributors and Models credits).
+//! The app's dialogs: every dialog is a framework dialog on the app's `DialogHost` or one of the windows `host::run`
+//! draws beside it; each area's module opens its dialogs and reads their results in its own pass.
 
-use egui::{Align, Layout};
+use crate::PdfCraftApp;
 
-use crate::theme::{self, Tokens};
-use pdfcraft_engine::Edit;
-
-use crate::{CloseRequest, Dialog, PdfCraftApp, PropsTab, panels::human_size, widgets};
-
-pub(super) mod appearance;
+mod about;
+pub(crate) mod attachment_description;
 pub mod bookmark_styles_ui;
 pub(super) mod comment_props;
 pub(super) mod convert_colours_ui;
-pub(super) mod credits;
+pub(crate) mod duplicate_field;
 pub(super) mod hairlines_ui;
+pub(crate) mod host;
 pub(super) mod marks_ui;
+pub(crate) mod page_dialogs;
+pub(crate) mod page_props;
 pub(super) mod pageboxes;
-pub(super) mod palette;
+mod pin_tools;
 pub(super) mod preferences;
 pub(super) mod printer_marks_ui;
-mod prompts;
+pub(crate) mod prompts;
+pub(crate) mod properties;
 pub(super) mod protect;
-pub(super) mod rename_ui;
+pub(crate) mod rename_ui;
+pub(crate) mod shortcuts;
+pub(crate) mod signature;
 pub(super) mod standards_ui;
+pub(crate) mod summarize;
 pub(super) mod word_count_ui;
 
-#[cfg(test)]
-mod tests;
+pub(crate) use prompts::shorten_middle;
 
-pub(crate) use prompts::{PromptButton, save_prompt_key, shorten_middle};
-use prompts::{full_screen_prompt, link_prompt, password, remote_link_prompt, save_prompt, unlock};
-
-use crate::properties_session::INFO_KEYS;
-
-/// Drop (and zeroize) password drafts as soon as their owning dialog is inactive.
-/// Commands and control requests also call this: close/reopen can happen between frames.
+/// Drop (and zeroize) the Sign password draft once Sign is no longer the active window: Sign is a window beside the
+/// dialog host, so any dialog open on the host ends it. `host::open` and `host::open_over` call this after opening,
+/// and commands and control requests after they run, since a close and a reopen can happen between frames; a command
+/// that starts signing opens no dialog, so its draft stays.
 pub(crate) fn discard_inactive_password_drafts(app: &mut PdfCraftApp) {
-    if app.dialog != Some(Dialog::Protect) {
-        app.protect_draft = Default::default();
-    }
-    if app.dialog != Some(Dialog::Sign) {
+    if app.dialogs.stack().top().is_some() {
         app.sign_draft = None;
     }
 }
 
-/// What the dialog's widgets asked for this frame; acted on after the modal is drawn.
-#[derive(Default)]
-struct Pending {
-    apply: bool,
-    split_now: Option<crate::SplitPlan>,
-    split_ready: Option<crate::SplitPlan>,
-    extract_now: bool,
-    rotate_now: bool,
-    link_now: Option<Edit>,
-    recover: Option<bool>,
-    number_now: Option<Edit>,
-    apply_number: bool,
-    link_command: Option<&'static str>,
-    protect_now: bool,
-    boxes_now: bool,
-    printer_marks_now: bool,
-    colours_now: bool,
-    fix_hairlines_now: bool,
-    marks_now: bool,
-    export_now: bool,
-    props_now: bool,
-    field_props_now: bool,
-    bulk_field_props_now: bool,
-    redact_now: Option<Dialog>,
-    import_words: bool,
-    print_go: bool,
-    revert_now: bool,
-    rename_now: bool,
-    overwrite_now: bool,
-    overwrite_elsewhere: bool,
-    lock_answer: Option<bool>,
-    summarize_now: bool,
-    optimize_now: bool,
-    duplicate_now: Option<Edit>,
-    page_props_now: Option<(pdfcraft_engine::DocId, u64, Edit)>,
-    attachment_description_now: Option<(pdfcraft_engine::DocId, Edit)>,
-    replace_now: bool,
-    open_revision: Option<usize>,
-    a11y_now: bool,
-    ocr_now: bool,
-    scan_clean_now: bool,
-    compare_now: bool,
-    images_now: bool,
-    stamp_now: bool,
-    alt_now: bool,
-    close: bool,
-    /// The dialog to switch to, when a widget asked for another one.
-    next: Option<Dialog>,
-}
-
-pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
+/// Draws the dialogs over the window and acts on the answers they gave this pass.
+pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     // The page sets hover cursors from the raw pointer position (form fields, links, comments)
     // before any dialog is drawn, and nothing under a modal's backdrop takes clicks. Start from
     // the arrow; the modal's own widgets set theirs as they are drawn.
-    if app.modal_open() || ctx.memory(|m| m.top_modal_layer().is_some()) {
-        ctx.set_cursor_icon(egui::CursorIcon::Default);
+    if app.modal_open() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
     }
+<<<<<<< HEAD
     dialogs(app, ctx);
     // Above Document Properties when Security's Unlock… asked for it; script prompts stay on top.
     unlock(app, ctx);
@@ -2274,95 +2223,45 @@ fn finish_close(app: &mut PdfCraftApp, dialog: Dialog, modal_closed: bool, req: 
 
 fn yes(b: bool) -> String {
     tl!(if b { "Yes" } else { "No" }).to_string()
+=======
+    host::run(app, ui);
+>>>>>>> v0.23.2
 }
 
 #[cfg(test)]
 mod password_draft_tests {
     use super::*;
-    use egui_kittest::Harness;
 
     fn seed_password_drafts(app: &mut PdfCraftApp) {
-        app.start_signing(0, None, None, None);
+        app.start_signing(&egui::Context::default(), 0, None, None, None);
         let sign = app.sign_draft.as_mut().unwrap();
         sign.step = crate::sign_ui::SignStep::Choose;
         sign.password = "sign password".into();
         sign.new_id.password = "new ID password".into();
         sign.new_id.confirm = "new ID password".into();
         sign.new_id.file_password = "import password".into();
-        app.protect_draft.password = "view password".into();
-        app.protect_draft.confirm = "view password".into();
-        app.protect_draft.protection.open_password = Some("open password".into());
-        app.protect_draft.protection.permissions_password = Some("owner password".into());
-    }
-
-    fn assert_protect_cleared(app: &PdfCraftApp) {
-        assert_eq!(app.protect_draft, crate::protect::ProtectDraft::default());
     }
 
     #[test]
     fn inactive_password_drafts_are_cleared_before_early_returns() {
-        // None and FieldTable return before the ordinary modal-close path; About replaces it.
-        for dialog in [None, Some(Dialog::FieldTable), Some(Dialog::About)] {
-            let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_| {
-                let mut app = PdfCraftApp::new();
-                app.set_option("language", "en").unwrap();
-                seed_password_drafts(&mut app);
-                app.dialog = dialog;
-                app
-            });
-            h.run_steps(2);
-            assert_protect_cleared(h.state());
-            assert!(h.state().sign_draft.is_none());
-        }
-    }
-
-    #[test]
-    fn rendering_preserves_only_the_active_password_draft() {
-        for dialog in [Dialog::Protect, Dialog::Sign] {
-            let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(|_| {
-                let mut app = PdfCraftApp::new();
-                app.set_option("language", "en").unwrap();
-                seed_password_drafts(&mut app);
-                app.dialog = Some(dialog);
-                app
-            });
-            h.run_steps(2);
-            if dialog == Dialog::Protect {
-                assert_eq!(h.state().protect_draft.password, "view password");
-                assert_eq!(h.state().protect_draft.confirm, "view password");
-                assert!(h.state().sign_draft.is_none());
-            } else {
-                assert_protect_cleared(h.state());
-                let sign = h.state().sign_draft.as_ref().unwrap();
-                assert_eq!(sign.password, "sign password");
-                assert_eq!(sign.new_id.password, "new ID password");
-                assert_eq!(sign.new_id.confirm, "new ID password");
-                assert_eq!(sign.new_id.file_password, "import password");
-            }
-        }
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        seed_password_drafts(&mut app);
+        app.set_option(&egui::Context::default(), "dialog", "about").unwrap();
+        assert!(app.sign_draft.is_none(), "opening About ends the Sign draft");
     }
 
     #[test]
     fn control_close_and_reopen_clears_passwords_without_a_render_between_requests() {
-        let mut app = PdfCraftApp::new();
+        let mut app = PdfCraftApp::for_unit_tests();
         // The control queue can handle several ui.set requests before the next rendered frame.
-        // Repeat both close and replacement flows so stale drafts cannot return on later opens.
+        // Repeat the flows so a stale draft cannot return on a later open.
         for _ in 0..2 {
-            for replacement in ["none", "about", "sign", "certify"] {
-                app.set_option("dialog", "protect").unwrap();
-                app.protect_draft.password = "old password".into();
-                app.protect_draft.confirm = "old password".into();
-                app.set_option("dialog", replacement).unwrap();
-                assert_protect_cleared(&app);
-                app.set_option("dialog", "protect").unwrap();
-                assert_protect_cleared(&app);
-                assert!(app.sign_draft.is_none());
-            }
             for replacement in ["none", "about", "protect"] {
                 seed_password_drafts(&mut app);
-                app.set_option("dialog", replacement).unwrap();
+                app.set_option(&egui::Context::default(), "dialog", replacement).unwrap();
                 assert!(app.sign_draft.is_none(), "inactive Sign draft retained after {replacement}");
-                app.set_option("dialog", "sign").unwrap();
+                app.set_option(&egui::Context::default(), "dialog", "sign").unwrap();
                 let sign = app.sign_draft.as_ref().unwrap();
                 assert!(sign.password.is_empty());
                 assert_eq!(sign.new_id, crate::sign_ui::NewIdDraft::default());
@@ -2371,35 +2270,14 @@ mod password_draft_tests {
     }
 
     #[test]
-    fn selecting_the_active_protect_dialog_keeps_its_password() {
-        let mut app = PdfCraftApp::new();
-        app.set_option("dialog", "protect").unwrap();
-        app.protect_draft.password = "current password".into();
-        app.protect_draft.confirm = "current password".into();
-        app.set_option("dialog", "protect").unwrap();
-        assert_eq!(app.protect_draft.password, "current password");
-        assert_eq!(app.protect_draft.confirm, "current password");
-    }
-
-    #[test]
     fn commands_discard_replaced_password_drafts_before_the_next_control_request() {
-        let mut app = PdfCraftApp::new();
+        let mut app = PdfCraftApp::for_unit_tests();
         for _ in 0..2 {
             seed_password_drafts(&mut app);
-            app.dialog = Some(Dialog::Protect);
-            assert!(app.execute("help.about"));
-            assert_eq!(app.dialog, Some(Dialog::About));
-            assert_protect_cleared(&app);
+            assert!(app.execute(&egui::Context::default(), "help.about"));
             assert!(app.sign_draft.is_none());
-            app.set_option("dialog", "protect").unwrap();
-            assert_protect_cleared(&app);
-
-            seed_password_drafts(&mut app);
-            assert!(app.execute("help.shortcuts"));
-            assert_eq!(app.dialog, Some(Dialog::Shortcuts));
-            assert_protect_cleared(&app);
-            assert!(app.sign_draft.is_none());
-            app.set_option("dialog", "sign").unwrap();
+            assert!(app.modal_open(), "About is open");
+            app.set_option(&egui::Context::default(), "dialog", "sign").unwrap();
             let sign = app.sign_draft.as_ref().unwrap();
             assert!(sign.password.is_empty());
             assert_eq!(sign.new_id, crate::sign_ui::NewIdDraft::default());

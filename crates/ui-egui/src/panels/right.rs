@@ -1,13 +1,33 @@
-use super::bookmarks::{BmAction, OutlineCtx, outline_item, outline_matches};
-use super::pages::{page_tools, pages, thumbnail_size};
-use super::{
-    Align, Align2, Color32, DocInfo, FieldKind, Layout, Nav, PdfCraftApp, Rect, RightPanel, Sense, Stroke, Tokens, human_size, icons, theme, vec2,
-};
+use craft::ui::contract::BodyCx;
 
-/// Draw the selected right-hand panel and apply its navigation, layer, bookmark or edit actions.
-pub fn right_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
+use super::bookmarks::BmAction;
+use super::{Nav, PdfCraftApp, RightPanel};
+
+/// What a side panel's body asked for. The post-pass of [`panel_body`] applies it, so one pass makes one edit.
+#[derive(Default)]
+pub(crate) struct PanelResult {
+    /// Where the view goes.
+    pub nav: Option<Nav>,
+    /// One engine edit.
+    pub edit: Option<pdfcraft_engine::Edit>,
+    /// A bookmark action.
+    pub bookmark: Option<BmAction>,
+    /// The form field and widget whose properties open.
+    pub field_properties: Option<(String, usize)>,
+    /// An attachment and whether to open it instead of saving it.
+    pub attachment: Option<(usize, bool)>,
+    /// A layer and its new visibility.
+    pub layer: Option<(usize, bool)>,
+    /// A command to run, by id.
+    pub command: Option<&'static str>,
+}
+
+/// Draw the body of side panel `panel` and apply its navigation, layer, bookmark or edit actions. The dock shows the
+/// panel's tab, header and menu.
+pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, panel: RightPanel) {
+    let ctx = ui.ctx().clone();
     let Some((index, id)) = app.active_ids() else { return };
+<<<<<<< HEAD
     let Some(panel) = app.right else { return };
     // Atlas fork: the Takeoff panel draws its own header.
     if panel == RightPanel::Takeoff {
@@ -24,26 +44,32 @@ pub fn right_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let mut panel_edit: Option<pdfcraft_engine::Edit> = None;
     let mut field_properties = None;
     let mut panel_command: Option<&'static str> = None;
+=======
+    // PLAN: the replies line of Comments and the "{n} pages selected" note of Pages are the first line of those
+    // bodies (L-86): `comments_panel::show` (pdf-comments-w12) and `pages::body` (pdf-chrome-w14) draw them.
+    let mut result = match panel {
+        RightPanel::Bookmarks => super::bookmarks::body(app, ui),
+        RightPanel::Pages => super::pages::body(app, ui),
+        RightPanel::Layers => super::layers::show(app, ui),
+        RightPanel::Attachments => super::attachments::show(app, ui, cx),
+        RightPanel::Fields => super::fields::show(app, ui),
+        RightPanel::Search => super::search_ui::show(app, ui),
+        _ => PanelResult::default(),
+    };
+>>>>>>> v0.23.2
     let mut sig_action: Option<crate::sign_ui::PanelAction> = None;
     let mut a11y_action: Option<crate::a11y_ui::PanelAction> = None;
     let mut compare_action: Option<crate::compare_ui::PanelAction> = None;
-    let mut bm_rename = app.bookmark_rename.clone();
-    let bm_editable = app.session.get(id).is_some_and(|d| d.allows_assembly() && d.read_only_reason.is_none());
-    let bm_can_paste = app.bookmark_clipboard.is_some();
-    // Prepare a form is open: the Fields panel orders tabs.
-    let preparing = app.is_preparing();
-    // The Pages panel's Escape and Delete act on the pages: not while something is over them.
-    let keys = app.page_keys.also(app.covers_pages());
     {
         let Some(doc) = app.session.get(id) else { return };
-        let info = &doc.info;
         let view = &mut app.views[index];
         let prefs = &app.comment_prefs;
-        let sig_expanded = &mut app.sig_expanded;
+        let sig_open = &mut app.sig_open;
         let a11y = &mut app.a11y;
         let tags_state = &mut app.tags_state;
         let compare = &app.compare;
         let comment_allowed = doc.allows_annotation();
+<<<<<<< HEAD
         // A dialog or the palette owns the keyboard: the panel leaves Escape to it.
         let modal = app.dialog.is_some() || app.palette_open;
         egui::Frame::NONE
@@ -179,18 +205,28 @@ pub fn right_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     });
                     ui.data_mut(|d| d.insert_temp(search_id, bookmark_query.clone()));
                     ui.add_space(6.0);
+=======
+        match panel {
+            RightPanel::Comments => {
+                if let Some(e) = crate::comments_panel::show(ui, doc, view, prefs, comment_allowed, &mut result.nav) {
+                    result.edit = Some(e);
+>>>>>>> v0.23.2
                 }
-                let bookmark_query = pdfcraft_render::text::fold_case(bookmark_query.trim());
-                let mut bookmark_matches =
-                    if panel == RightPanel::Bookmarks { outline_matches(&info.outline, &bookmark_query) } else { std::collections::HashSet::new() };
-                // A new bookmark must stay nameable even when its initial title doesn't match.
-                if let Some((path, _)) = &bm_rename {
-                    let mut ancestor = path.clone();
-                    while !ancestor.is_empty() {
-                        bookmark_matches.insert(ancestor.clone());
-                        ancestor.pop();
-                    }
+            }
+            RightPanel::Signatures => {
+                sig_action = crate::sign_ui::panel(ui, &doc.signatures, sig_open);
+            }
+            RightPanel::Accessibility => {
+                a11y_action = crate::a11y_ui::panel(ui, a11y, id);
+            }
+            RightPanel::Tags => {
+                let tags = tags_state.tags(doc);
+                let content = tags_state.content(doc);
+                let (page, edit) = crate::tags_ui::panel(ui, id, &tags, &content, tags_state, doc.allows_modification());
+                if let Some(page) = page {
+                    result.nav = Some(Nav::Page(page));
                 }
+<<<<<<< HEAD
                 if panel == RightPanel::Pages {
                     let enabled = !modal && view.panel_drag.is_none();
                     thumbnail_size(ui, &t, view, enabled);
@@ -374,64 +410,76 @@ pub fn right_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     }
                 });
             });
+=======
+                result.edit = edit;
+            }
+            RightPanel::Compare => compare_action = crate::compare_ui::panel(ui, compare, id),
+            _ => {}
+        }
+>>>>>>> v0.23.2
     }
-    if close {
-        app.choose_right_panel(None);
+    if let Some(e) = result.edit {
+        app.apply_edit(ui.ctx(), e);
     }
-    if let Some(e) = panel_edit {
-        app.apply_edit(e);
-    }
-    if let Some((name, widget)) = field_properties {
-        app.open_field_props(&name, widget);
-    }
-    if let Some(c) = panel_command {
-        app.run_command(c);
+    if let Some((name, widget)) = result.field_properties {
+        crate::prepare::dialog::open(app, &name, widget, crate::prepare::FieldTab::General);
     }
     if let Some(a) = a11y_action {
-        app.a11y_action(index, a);
+        app.a11y_action(&ctx, index, a);
     }
     if let Some(a) = compare_action {
-        app.compare_action(index, a);
+        app.compare_action(ui.ctx(), index, a);
     }
     match sig_action {
-        Some(crate::sign_ui::PanelAction::Validate) => app.run_command("sign.validate"),
+        Some(crate::sign_ui::PanelAction::Validate) => app.run_command(&ctx, "sign.validate"),
         Some(crate::sign_ui::PanelAction::GoTo(p)) => app.views[index].go_to_page(p),
         Some(crate::sign_ui::PanelAction::Trust(c)) => app.trust_certificate(*c),
-        Some(crate::sign_ui::PanelAction::ViewCertificate(chain)) => {
-            app.cert_viewer = Some(crate::sign_ui::CertViewer { chain, selected: 0, tab: crate::sign_ui::CertTab::Summary });
-            app.dialog = Some(crate::Dialog::CertificateViewer);
-        }
+        Some(crate::sign_ui::PanelAction::ViewCertificate(chain)) => crate::sign_ui::cert_viewer::open(app, chain),
         Some(crate::sign_ui::PanelAction::ViewSigned { len, revision }) => app.view_signed_version(len, revision),
         Some(crate::sign_ui::PanelAction::Sign(field)) => {
-            let page = app.views[index].current;
-            app.start_signing(page, None, Some(field), None);
+            let page = app.views[index].current();
+            app.start_signing(&ctx, page, None, Some(field), None);
         }
         Some(crate::sign_ui::PanelAction::ExportCertificate(c)) => {
             app.export_certificate(&c);
         }
         None => {}
     }
-    if let Some((p, i)) = app.views.get_mut(index).and_then(|v| v.comments.default_request.take()) {
+    if let Some((p, i)) = app.views.get_mut(index).and_then(|v| v.session.comments.default_request.take()) {
         app.make_comment_default(p, i);
     }
-    if let Some((p, i, open)) = app.views.get_mut(index).and_then(|v| v.comments.attachment_request.take()) {
-        app.comment_attachment_action(id, p, i, open);
+    if let Some((p, i, open)) = app.views.get_mut(index).and_then(|v| v.session.comments.attachment_request.take()) {
+        app.comment_attachment_action(ui.ctx(), id, p, i, open);
     }
-    if let Some((p, i)) = app.views.get_mut(index).and_then(|v| v.comments.props_request.take()) {
-        app.open_comment_props(p, i);
+    if let Some((p, i)) = app.views.get_mut(index).and_then(|v| v.session.comments.props_request.take()) {
+        app.open_comment_props(&ctx, p, i);
     }
-    app.bookmark_rename = bm_rename;
-    if let Some(a) = bm_action {
-        app.bookmark_action(a);
+    if let Some(text) = app.views.get_mut(index).and_then(|v| v.session.comments.copy_text_request.take()) {
+        app.put_text(&text);
     }
-    if let Some((ai, open)) = attachment_action {
-        app.attachment_action(id, ai, open);
+    if let Some(command) = result.command {
+        app.run_command(&ctx, command);
     }
+<<<<<<< HEAD
     crate::atlas::apply_layers(app, index, id, &atlas_layers);
     if reset_layers && app.session.reset_layers(id) {
         app.views[index].invalidate_content();
     }
     match nav {
+=======
+    if let Some(a) = result.bookmark {
+        app.bookmark_action(ui.ctx(), a);
+    }
+    if let Some((ai, open)) = result.attachment {
+        app.attachment_action(ui.ctx(), id, ai, open);
+    }
+    if let Some((layer, visible)) = result.layer
+        && app.session.set_layer_visible(id, layer, visible)
+    {
+        app.views[index].invalidate_content();
+    }
+    match result.nav {
+>>>>>>> v0.23.2
         Some(Nav::Page(p)) => app.views[index].go_to_page(p),
         Some(Nav::Dest(p, dest)) => match app.session.get(id) {
             Some(doc) => app.views[index].go_to_dest(p, dest, &doc.info),
@@ -449,286 +497,8 @@ pub fn right_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             } else {
                 v.go_to_page(p);
             }
-            v.flash = Some((p, r, 0.0));
+            v.session.flash = Some((p, r, 0.0));
         }
         None => {}
-    }
-}
-
-fn empty(ui: &mut egui::Ui, t: &Tokens, icon: &str, text: &str) {
-    ui.add_space(40.0);
-    ui.vertical_centered(|ui| {
-        ui.add(icons::image(icon, 36.0, t.text_faint));
-        ui.add_space(8.0);
-        // Every empty-panel message goes through here.
-        ui.label(egui::RichText::new(tl!(text)).color(t.text_muted));
-    });
-}
-
-/// The Fields panel: fields by page, in tab order. While preparing a form, each field can move
-/// earlier or later in its page's tab order (Acrobat: Order Tabs Manually).
-struct FieldsPanel<'a> {
-    theme: &'a Tokens,
-    info: &'a DocInfo,
-    form: &'a [pdfcraft_engine::FormField],
-    preparing: bool,
-    selection: &'a mut crate::prepare::PrepareView,
-    nav: &'a mut Option<Nav>,
-    edit: &'a mut Option<pdfcraft_engine::Edit>,
-}
-
-fn fields(ui: &mut egui::Ui, panel: FieldsPanel<'_>) -> Option<(String, usize)> {
-    let FieldsPanel { theme: t, info, form, preparing, selection, nav, edit } = panel;
-    let mut properties = None;
-    if info.fields.is_empty() {
-        empty(ui, t, "text-cursor-input", "This document has no form fields.");
-        return None;
-    }
-    let rows = field_rows(&info.fields, form);
-    if preparing {
-        ui.label(egui::RichText::new(tl!("Tab order: move a field with its arrows.")).small().color(t.text_muted));
-        ui.label(egui::RichText::new(tl!("Shift- or Ctrl/Command-click to select several fields.")).small().color(t.text_muted));
-        let names = selection.names();
-        // Keep the field rows in place when the first click selects a field, so the
-        // second click of a double-click still lands on the same row.
-        ui.horizontal(|ui| {
-            ui.label(crate::i18n::fmt(tl!("{n} selected"), &[("n", &names.len().to_string())]));
-            if ui.add_enabled(!names.is_empty(), egui::Button::new(tl!("Properties…"))).clicked() {
-                properties = selection.selected.clone();
-            }
-        });
-    }
-    for (p, page_rows) in rows {
-        // A field's /P can name a page the document doesn't have (#1307); it reads as unplaced.
-        let label = p
-            .and_then(|p| info.pages.get(p))
-            .map(|page| crate::i18n::fmt(tl!("Page {label}"), &[("label", &page.label)]))
-            .unwrap_or_else(|| tl!("Unplaced").to_string());
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(label).font(theme::semibold(12.5)).color(t.text_muted));
-        for (f, key) in page_rows {
-            let selected = key.as_ref().is_some_and(|key| selection.selected.as_ref() == Some(key) || selection.also.contains(key));
-            let icon = match f.kind {
-                FieldKind::Text => "text-cursor-input",
-                FieldKind::CheckBox => "check-circle-2",
-                FieldKind::Radio => "circle",
-                FieldKind::PushButton => "square",
-                FieldKind::Combo => "chevron-down",
-                FieldKind::List => "list",
-                FieldKind::Signature => "signature",
-                FieldKind::Unknown => "square",
-            };
-            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &f.name));
-            // A row scrolled out of view still takes clicks and keyboard focus, but isn't drawn:
-            // laying out every row of a large form each frame took a tenth of a second a frame.
-            let visible = ui.is_rect_visible(rect);
-            if visible {
-                let press = theme::Press::track(ui, &resp);
-                press.wash(ui, rect, 6, selected);
-                let body = rect.translate(press.offset());
-                icons::paint(ui, Rect::from_min_size(body.min + vec2(8.0, 7.0), vec2(16.0, 16.0)), icon, 15.0, Color32::from_rgb(0x8E, 0x4E, 0xE6));
-                let value =
-                    f.value.as_ref().map(|v| if v.chars().count() > 18 { format!("{}…", v.chars().take(17).collect::<String>()) } else { v.clone() });
-                let value_font = theme::regular(11.5);
-                let value_w = value.as_ref().map(|v| crate::widgets::text_width(ui, v, &value_font)).unwrap_or(0.0);
-                let arrows = if preparing && f.page.is_some() { 56.0 } else { 0.0 };
-                let max_w = (rect.width() - 32.0 - value_w - arrows - 16.0).max(0.0);
-                crate::widgets::paint_left(ui, body.left_center() + vec2(32.0, 0.0), &f.name, theme::regular(13.0), t.text, max_w);
-                if let Some(v) = value {
-                    let x = if arrows > 0.0 { 64.0 } else { 8.0 };
-                    ui.painter().text(body.right_center() - vec2(x, 0.0), Align2::RIGHT_CENTER, v, value_font, t.text_faint);
-                }
-            }
-            if preparing && f.page.is_some() {
-                let up = Rect::from_center_size(rect.right_center() - vec2(44.0, 0.0), vec2(22.0, 22.0));
-                let down = Rect::from_center_size(rect.right_center() - vec2(20.0, 0.0), vec2(22.0, 22.0));
-                for (r, icon, earlier, tip) in
-                    [(up, "chevron-up", true, tl!("Earlier in tab order")), (down, "chevron-down", false, tl!("Later in tab order"))]
-                {
-                    let b = ui.interact(r, ui.scope_id().with((&f.name, earlier)), Sense::click());
-                    b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{tip}: {}", f.name)));
-                    if visible {
-                        let bpress = theme::Press::track(ui, &b);
-                        bpress.wash(ui, r, 4, false);
-                        icons::paint(ui, r.shrink(3.0).translate(bpress.offset()), icon, 15.0, t.icon);
-                    }
-                    if theme::hand(b).on_hover_text(tip).clicked() {
-                        *edit = Some(pdfcraft_engine::Edit::MoveInTabOrder { name: f.name.clone(), earlier });
-                    }
-                }
-            }
-            if preparing && resp.double_clicked() && !ui.input(|i| i.modifiers.shift || i.modifiers.command) {
-                if let Some(key) = key {
-                    if !selected {
-                        selection.select(key.clone(), false);
-                    }
-                    properties = Some(key);
-                }
-            } else if preparing
-                && resp.clicked()
-                && let Some(key) = key
-            {
-                selection.select(key, ui.input(|i| i.modifiers.shift || i.modifiers.command));
-            }
-            let resp = theme::hand(resp);
-            // Only a row in view can be hovered: its tip isn't built for the others.
-            let resp = if visible { resp.on_hover_text(field_tip(f)) } else { resp };
-            if resp.clicked()
-                && let (Some(p), Some(r)) = (f.page, f.rect)
-            {
-                *nav = Some(Nav::Flash(p, r));
-            }
-        }
-    }
-    properties
-}
-
-/// A Fields panel row's tooltip: the field's kind, its own tooltip and whether it has scripts.
-fn field_tip(f: &pdfcraft_render::Field) -> String {
-    let kind = format!("{:?}", f.kind);
-    let mut tip = crate::i18n::fmt(tl!("{kind} field"), &[("kind", tl!(&kind))]);
-    if let Some(tt) = &f.tooltip {
-        tip.push_str(&format!(" — {tt}"));
-    }
-    if f.has_actions {
-        tip.push_str(&format!("\n{}", tl!("Has JavaScript actions (run in M6)")));
-    }
-    tip
-}
-
-/// One page's rows of the Fields panel: each field, with the form field and widget a click on
-/// it selects (`None` when the form has no widget of it on that page).
-type FieldRows<'a> = Vec<(&'a pdfcraft_render::Field, Option<(String, usize)>)>;
-
-/// The Fields panel's rows: by page ("Unplaced" first), each page's in tab order. A row is paired
-/// with the first form field of its name, as the engine pairs them: one map, built once a frame.
-/// Searching the form for each row, and again inside the sort, was O(fields²) every frame.
-fn field_rows<'a>(fields: &'a [pdfcraft_render::Field], form: &[pdfcraft_engine::FormField]) -> Vec<(Option<usize>, FieldRows<'a>)> {
-    let mut by_name: std::collections::HashMap<&str, &pdfcraft_engine::FormField> = std::collections::HashMap::with_capacity(form.len());
-    for field in form {
-        by_name.entry(field.name.as_str()).or_insert(field);
-    }
-    let rank = |name: &str| by_name.get(name).and_then(|f| f.widgets.iter().map(|w| w.tab).min()).unwrap_or(usize::MAX);
-    let mut ordered: Vec<&pdfcraft_render::Field> = fields.iter().collect();
-    ordered.sort_by_cached_key(|f| (f.page, rank(&f.name)));
-    let mut rows: Vec<(Option<usize>, FieldRows<'a>)> = Vec::new();
-    for f in ordered {
-        let key =
-            by_name.get(f.name.as_str()).and_then(|field| field.widgets.iter().position(|w| w.page == f.page).map(|wi| (field.name.clone(), wi)));
-        match rows.last_mut() {
-            Some((page, page_rows)) if *page == f.page => page_rows.push((f, key)),
-            _ => rows.push((f.page, vec![(f, key)])),
-        }
-    }
-    rows
-}
-
-#[cfg(test)]
-mod field_rows {
-    use super::field_rows;
-    use std::sync::Arc;
-
-    /// A PDF of `objects` (numbered from 1; object 1 the catalog) with a valid xref table.
-    fn pdf(objects: &[String]) -> Vec<u8> {
-        let mut out = b"%PDF-1.7\n".to_vec();
-        let mut offsets = Vec::new();
-        for (i, o) in objects.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend(format!("{} 0 obj\n{o}\nendobj\n", i + 1).bytes());
-        }
-        let xref = out.len();
-        out.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
-        for o in offsets {
-            out.extend(format!("{o:010} 00000 n \n").bytes());
-        }
-        out.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).bytes());
-        out
-    }
-
-    /// The fields the engine reads from `bytes`: the inspector's list and the form.
-    fn open(bytes: Vec<u8>) -> (Vec<pdfcraft_render::Field>, Arc<Vec<pdfcraft_engine::FormField>>) {
-        let mut session = pdfcraft_engine::Session::new();
-        let id = session.open("form.pdf", None, Arc::new(bytes), None).expect("opens");
-        let doc = session.get(id).expect("open");
-        (doc.info.fields.clone(), doc.form.clone())
-    }
-
-    /// Rows go by page, the unplaced first, each page's in tab order (here its annotation order,
-    /// not the `/Fields` order), and a row selects the first form field of its name.
-    #[test]
-    fn rows_follow_pages_and_tab_order() {
-        let widget = |name: &str, page: Option<usize>| match page {
-            Some(p) => format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [10 10 90 30] /P {} 0 R >>", 3 + p),
-            None => format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /Rect [10 10 90 30] >>"),
-        };
-        let bytes = pdf(&[
-            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 7 0 R 8 0 R 9 0 R 10 0 R 6 0 R] >> >>".into(),
-            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [6 0 R 5 0 R] >>".into(),
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [7 0 R 8 0 R 9 0 R] >>".into(),
-            widget("a1", Some(0)),
-            widget("a2", Some(0)),
-            widget("b", Some(1)),
-            widget("twin", Some(1)),
-            widget("twin", Some(1)),
-            widget("loose", None),
-        ]);
-        let (fields, form) = open(bytes);
-        // A page's rows as (field name, the form field and widget a click selects).
-        type Named<'a> = Vec<(&'a str, Option<(String, usize)>)>;
-        let rows: Vec<(Option<usize>, Named)> = field_rows(&fields, &form)
-            .into_iter()
-            .map(|(page, rows)| (page, rows.into_iter().map(|(f, key)| (f.name.as_str(), key)).collect()))
-            .collect();
-        let key = |name: &str| Some((name.to_string(), 0));
-        assert_eq!(
-            rows,
-            [
-                (None, vec![("loose", key("loose"))]),
-                (Some(0), vec![("a2", key("a2")), ("a1", key("a1"))]),
-                (Some(1), vec![("b", key("b")), ("twin", key("twin")), ("twin", key("twin"))]),
-            ]
-        );
-    }
-
-    /// The panel's rows for a large form take milliseconds: looking each row's field up in the
-    /// form, there and inside the sort, was O(fields²) every frame.
-    #[test]
-    fn rows_for_a_large_form_are_quick() {
-        const PAGES: usize = 150;
-        const PER_PAGE: usize = 100;
-        let mut objects = vec![String::new(), String::new()];
-        let page = |p: usize| 3 + p;
-        let field = |p: usize, k: usize| 3 + PAGES + p * PER_PAGE + k;
-        let mut all = Vec::new();
-        for p in 0..PAGES {
-            let annots: Vec<String> = (0..PER_PAGE).map(|k| format!("{} 0 R", field(p, k))).collect();
-            all.extend(annots.iter().cloned());
-            objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{}] >>", annots.join(" ")));
-        }
-        for p in 0..PAGES {
-            for k in 0..PER_PAGE {
-                objects.push(format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (field{p}_{k}) /Rect [10 10 90 30] /P {} 0 R >>", page(p)));
-            }
-        }
-        // `/Fields` in no particular order, so the rows must be sorted.
-        let mut seed = 12345u64;
-        for i in (1..all.len()).rev() {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            all.swap(i, (seed >> 33) as usize % (i + 1));
-        }
-        objects[0] = format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{}] >> >>", all.join(" "));
-        let kids: Vec<String> = (0..PAGES).map(|p| format!("{} 0 R", page(p))).collect();
-        objects[1] = format!("<< /Type /Pages /Kids [{}] /Count {PAGES} >>", kids.join(" "));
-        let (fields, form) = open(pdf(&objects));
-        assert_eq!(fields.len(), PAGES * PER_PAGE);
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let rows = field_rows(&fields, &form);
-            let _ = tx.send((rows.len(), rows.iter().map(|(_, r)| r.len()).sum::<usize>()));
-        });
-        let counted = rx.recv_timeout(std::time::Duration::from_secs(3)).expect("the Fields panel's rows must not take seconds a frame");
-        assert_eq!(counted, (PAGES, PAGES * PER_PAGE));
     }
 }

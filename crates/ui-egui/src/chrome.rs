@@ -1,36 +1,31 @@
-//! Window chrome: tab strip (with the integrated macOS title bar), mode bar, right rail.
+//! Window composition: the shell's title bar, mode bar, view rail, dock and page area.
 
+<<<<<<< HEAD
 use craft_ui::panes::{Rail, RailItem, RailRequest};
 use egui::{Align, Color32, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, vec2};
+=======
+use craft::behavior::IconId;
+use craft::keymap::CommandRef;
+use craft::menu::ThemeChoice;
+use craft::theme::ModeChoice;
+use craft::ui::buttons::{Button, IconButton};
+use craft::ui::contract::{Bind, Outcome as _, Props as _, Show as _, ShowContainer as _};
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::popover::DropVeil;
+use craft::ui::runtime::env::WindowKey;
+use craft::ui::shell::{AppShell, Slot, TitleBar};
+>>>>>>> v0.23.2
 
-use crate::canvas::{DocView, Fit, PageLayout};
-use crate::panes::{Place, TabDrop};
-use crate::tab_context::Action;
-use crate::theme::{self, ThemePreference, Tokens};
-use crate::{Dialog, Mode, PdfCraftApp, PropsTab, RightPanel, icons, widgets, window_controls};
+use crate::panes::Place;
+use crate::{PdfCraftApp, side_panels};
 
-/// Height of the tab strip when it doubles as the macOS title bar (#789). AppKit draws the traffic
-/// lights itself, centred in the standard 28 pt title-bar band at the top of the window, and moving
-/// them takes AppKit calls the workspace forbids (`unsafe`). So on macOS the strip is that band:
-/// the lights sit vertically centred in it, and the controls beside them shrink to fit, as in
-/// WordCraft (storytold/wordcraft#255).
-pub const MAC_TITLE_BAR: f32 = 28.0;
-/// The traffic lights as AppKit lays them out: button diameter, centre-to-centre pitch and the
-/// first button's left edge (8–10 pt depending on the macOS version; the larger value keeps the
-/// gap after them from shrinking).
-const MAC_LIGHT: f32 = 12.0;
-const MAC_LIGHT_PITCH: f32 = 20.0;
-const MAC_LIGHTS_LEFT: f32 = 10.0;
-/// Where the strip's content starts to the right of the traffic lights: the end of the three
-/// lights plus the same gap the lights keep from the top of the window. Mirrored, it is where the
-/// content ends when the lights are at the right.
-pub const MAC_CONTENT_LEFT: f32 = MAC_LIGHTS_LEFT + 2.0 * MAC_LIGHT_PITCH + MAC_LIGHT + (MAC_TITLE_BAR - MAC_LIGHT) / 2.0;
+pub(crate) mod doc_tabs;
+mod mode_bar;
+pub(crate) mod view_rail;
 
-/// The strip and its controls everywhere else.
-const TAB_STRIP: f32 = 38.0;
-const TAB_HEIGHT: f32 = 30.0;
-const STRIP_BUTTON: f32 = 28.0;
+pub(crate) const HOME_ICON: &str = "home";
 
+<<<<<<< HEAD
 /// Whether AppKit lays the traffic lights out from the right end of the title bar, or `None` when
 /// no window can say yet. It does when the system language is right-to-left, whatever PdfCraft's
 /// own interface language is, so the window is asked rather than the interface language
@@ -859,138 +854,84 @@ const MODE_BAR_SEARCH_MIN: f32 = 140.0;
 pub fn mode_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     // The document in the active tab may hide the menu or the tools (`crate::viewer_prefs`).
+=======
+/// Compose the window: title bar, mode bar, view rail and the dock, whose document panel holds the
+/// pages.
+///
+/// The shell carries out every screen-mode change; the mode it ends the pass with goes back to the
+/// app, which does the presentation work in one place.
+pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    // Production's dialogs end with their buttons: no close x in the title row.
+    craft::ui::dialog::set_close_button(ui.ctx(), false);
+>>>>>>> v0.23.2
     let hidden = app.hidden_interface();
-    egui::Panel::top("mode_bar")
-        .exact_size(48.0)
-        .frame(egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin::symmetric(10, 0)).stroke(Stroke::new(1.0, t.divider)))
-        .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                // The menus, unless the native macOS menu bar has them or the document hides them.
-                if app.native_menu.is_none() && !hidden.menubar {
-                    app.menu_bar_ui(ui);
-                    ui.add_space(6.0);
-                    ui.painter().vline(ui.cursor().left(), ui.max_rect().y_range().shrink(12.0), Stroke::new(1.0, t.divider));
-                    ui.add_space(10.0);
-                }
-                if hidden.toolbar {
-                    return;
-                }
-                // Acrobat's mode bar has no Read tab: reading is what the viewer does with no tool
-                // in use. Read mode (the panes hidden) stays a View command and a default workspace.
-                let modes = [(Mode::AllTools, "All tools"), (Mode::Edit, "Edit"), (Mode::Convert, "Convert"), (Mode::Sign, "E-Sign")];
-                // What the right side needs (three 32 px buttons, gaps) and the least search box worth showing.
-                let avail = ui.available_width();
-                let tabs_w: f32 = modes.iter().map(|(_, l)| widgets::mode_tab_width(ui, tl!(*l))).sum::<f32>() + 2.0 * (modes.len() as f32 - 1.0);
-                let inline_tabs = avail >= tabs_w + MODE_BAR_RIGHT + MODE_BAR_SEARCH_MIN;
-                if inline_tabs {
-                    for (mode, label) in modes {
-                        if widgets::mode_tab(ui, tl!(label), app.mode == mode).clicked() {
-                            app.switch_mode(mode, true);
-                        }
-                    }
-                } else {
-                    // Narrow window: the modes fold into one menu named after the current one.
-                    // Read is not one of the four choices but can be active (View command): name it too.
-                    let current = if app.mode == Mode::Read {
-                        tl!("Read")
-                    } else {
-                        tl!(modes.iter().find(|(m, _)| *m == app.mode).map_or("All tools", |(_, l)| *l))
-                    };
-                    let resp = widgets::ghost_button(ui, "chevron-down", current);
-                    egui::Popup::menu(&resp).show(|ui| {
-                        ui.set_min_width(160.0);
-                        for (mode, label) in modes {
-                            if ui.add(egui::Button::selectable(app.mode == mode, tl!(label))).clicked() {
-                                app.switch_mode(mode, true);
-                            }
-                        }
-                    });
-                }
-                let left = ui.available_width();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let has_doc = app.active.is_some();
-                    ui.add_enabled_ui(has_doc, |ui| {
-                        let tip = crate::commands::command_tip(ui.ctx(), tl!("Print ({key})"), "print.dialog");
-                        // A document that forbids printing says so here, before the dialog (#2669).
-                        let may_print = !has_doc || pdfcraft_engine::commands::command("print.dialog").is_some_and(|c| app.command_enabled(c));
-                        let mut print = ui.add_enabled_ui(may_print, |ui| icons::button(ui, "printer", 32.0, false, &tip)).inner;
-                        if !may_print {
-                            print = print.on_disabled_hover_text(crate::print_refused());
-                        }
-                        if print.clicked() {
-                            app.run_command("print.dialog");
-                        }
-                        let tip = crate::commands::command_tip(ui.ctx(), tl!("Save ({key})"), "file.save");
-                        if icons::button(ui, "save", 32.0, false, &tip).clicked() {
-                            app.run_command("file.save");
-                        }
-                        let tip = crate::commands::command_tip(ui.ctx(), tl!("Document properties ({key})"), "file.properties");
-                        if icons::button(ui, "info", 32.0, false, &tip).clicked() {
-                            app.dialog = Some(Dialog::Properties(PropsTab::Description));
-                        }
-                    });
-                    ui.add_space(8.0);
-                    let search_w = (left - MODE_BAR_RIGHT).clamp(0.0, 260.0);
-                    let opened = if search_w >= MODE_BAR_SEARCH_MIN {
-                        widgets::search_box(ui, tl!("Find tools and commands"), search_w).clicked()
-                    } else {
-                        // Too narrow for the field: a button opens the same command search.
-                        icons::button(ui, "search", 32.0, false, tl!("Find tools and commands")).clicked()
-                    };
-                    if opened {
-                        app.palette_open = true;
-                    }
-                });
-            });
-        });
-}
-
-/// The size of the rail's page and zoom fields: wide enough for "6400%", the largest zoom, in the
-/// 12 pt font, and inside the 45 pt the rail leaves.
-const RAIL_FIELD_SIZE: [f32; 2] = [42.0, 22.0];
-/// Padding inside the rail's page and zoom fields.
-const RAIL_FIELD_MARGIN: egui::Vec2 = egui::vec2(1.0, 4.0);
-
-/// A field the rail can type in: boxed, and the same size whatever it holds, so the page and zoom
-/// fields match and fit the rail's width. Sized outright: a text field is at least a control wide.
-fn rail_field(ui: &mut egui::Ui, t: &Tokens, edit: egui::TextEdit<'_>) -> egui::Response {
-    egui::Frame::NONE
-        .fill(t.field)
-        .stroke(Stroke::new(1.0, t.border))
-        .corner_radius(CornerRadius::same(5))
-        .show(ui, |ui| {
-            ui.spacing_mut().interact_size.x = 0.0;
-            ui.add_sized(RAIL_FIELD_SIZE, edit)
+    let modes_visible = !hidden.mode_bar(app.native_menu.is_some());
+    let window_ui = !hidden.window_ui;
+    let fallback_rail = window_ui && side_panels::rail_anchor(app).is_none();
+    let out = AppShell::new(WindowKey::main())
+        .toast_alignment(egui::Align2::CENTER_BOTTOM)
+        .screen_mode(Bind::given(app.screen_mode))
+        // A presentation shows the page and nothing else, so no reveal brings the bars back.
+        .allow_reveal(false)
+        // macOS with a right-to-left system language puts the traffic lights at the right: the title bar mirrors
+        // with them, Home beside the lights and the tabs reading from the right (production 4448ee940).
+        .title_follows_lights(true)
+        .title_bar(|ui, _, app: &mut PdfCraftApp| title_bar(app, ui))
+        .top(Slot::new("modes").visible(modes_visible), |ui, _, app: &mut PdfCraftApp| mode_bar::show(app, ui))
+        .start(
+            Slot::new("view-rail-start").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::Start),
+            |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui),
+        )
+        .end(Slot::new("view-rail").visible(fallback_rail && app.rail_side == craft::behavior::DockSide::End), |ui, _, app: &mut PdfCraftApp| {
+            view_rail::show(app, ui)
         })
-        .inner
+        .body(|ui, _, app: &mut PdfCraftApp| window_body(app, ui))
+        .show(ui, app);
+    // PLAN: assumed `set_screen_mode(&mut self, ScreenMode)` (pdf-shell-w8)
+    app.set_screen_mode(out.screen_mode);
 }
 
-/// Draw the right tool rail with page navigation, history, zoom, rotation and page-display controls for the
-/// active view.
-pub fn right_rail(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
-    let Some((index, id)) = app.active_ids() else { return };
-    let Some(doc) = app.session.get(id) else { return };
-    let has_signatures = doc.is_signed();
-    let has_check = app.a11y.report.as_ref().is_some_and(|(d, _)| *d == id);
-    let (has_comments, has_outline, has_fields, has_layers, has_files) = (
-        !doc.info.annotations.is_empty(),
-        !doc.info.outline.is_empty(),
-        !doc.info.fields.is_empty(),
-        !doc.info.layers.is_empty(),
-        !doc.info.attachments.is_empty(),
-    );
-    let page_count = doc.info.pages.len();
-    let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
-    let item = |panel: RightPanel, icon: &str, label: &str, marker: Option<&str>| {
-        let item = RailItem::new(panel, icons::source(icon), tl!(label)).marker(marker.is_some());
-        match marker {
-            Some(marker) => item.marker_label(tl!(marker)),
-            None => item,
+/// The dock, under the veil that shows files held over the window. Files dropped on the window open as
+/// documents; the Combine files tab takes its own through its veil.
+fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let mut dropped = None;
+    let organize = app.active_ids().is_some_and(|(index, id)| {
+        app.session.get(id).is_some_and(|doc| doc.allows_assembly()) && app.views.get(index).is_some_and(|view| view.organize)
+    });
+    let veil = DropVeil::new(tl!("Drop to open the files"));
+    let veil = if organize { veil.positional() } else { veil };
+    let _ = veil.show_with_files(ui, |ui, files| {
+        if let Some(files) = files {
+            dropped = Some(files.files.clone());
         }
+        side_panels::dock(app, ui);
+    });
+    if let Some(files) = dropped
+        && !app.combine_showing()
+    {
+        // While the page grid shows, it takes files dropped anywhere in the window: one let go off the grid goes
+        // in after the last page, as there is no gap under the pointer to say where.
+        let grid = app.active_ids().filter(|(_, id)| app.session.get(*id).is_some_and(|doc| doc.allows_assembly())).map(|(index, _)| index);
+        match grid.and_then(|index| app.views.get_mut(index)).filter(|view| view.organize) {
+            Some(view) => view.dropped_files = Some((usize::MAX, files)),
+            None => {
+                let ctx = ui.ctx().clone();
+                app.open_dropped(&ctx, files);
+            }
+        }
+    }
+}
+
+/// The title bar: Home, the document tabs and Open, then the community, shortcuts, theme and
+/// Preferences buttons. The window's caption buttons are the bar's own.
+fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let (theme_icon, theme_label) = match app.theme_preference {
+        ModeChoice::System => ("monitor", tl!("Use system setting")),
+        ModeChoice::Light => ("sun", tl!("Light gray")),
+        ModeChoice::Dark => ("moon", tl!("Dark gray")),
     };
+<<<<<<< HEAD
     let has = |has: bool, label: &'static str| has.then_some(label);
     let mut items = vec![
         item(RightPanel::Comments, "message-square-text", "Comments", has(has_comments, "Has comments")),
@@ -1141,15 +1082,33 @@ pub fn right_rail(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     }
                     view.page_input = view.current_page_label(labels.get(view.current).map(String::as_str));
                 }
+=======
+    // The button names the choice it shows; a click steps to the next one.
+    let theme_label = format!("{}: {theme_label}", tl!("Display theme"));
+    let out = TitleBar::new()
+        .trailing(|ui, _| {
+            Button::command("help.discord").label("Discord").icon(IconId::new("messages-square")).tooltip(tl!("Join the ArtCraft Discord")).show(ui);
+            IconButton::command(IconId::new("circle-help"), "help.shortcuts").show(ui);
+            let theme_button = IconButton::command(IconId::new(theme_icon), ThemeChoice::NextMode.command()).label(theme_label.clone()).show(ui);
+            let opener = theme_button.response().clone();
+            Menu::context(tl!("Appearance"), &opener).show(ui, |ui, _| {
+                let appearance = CommandRef::with_params("app.preferences", serde_json::json!({ "tab": "appearance" }));
+                MenuItem::command(appearance).label(tl!("Appearance settings…")).show(ui);
+>>>>>>> v0.23.2
             });
-        });
-    match rail.request {
-        Some(RailRequest::Open(panel)) => app.choose_right_panel(Some(panel)),
-        Some(RailRequest::Close(_)) => app.choose_right_panel(None),
-        _ => {}
-    }
-    if let Some(id) = page_display {
-        app.execute(id);
+            IconButton::command(IconId::new("settings"), "app.preferences").show(ui);
+        })
+        .show(ui, |ui, _| {
+            let home = app.active.is_none() && !app.combine_showing();
+            if IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui).clicked() {
+                app.active = None;
+                app.combine_tab.focused = false;
+            }
+            doc_tabs::strip(app, ui, Place::Main);
+        })
+        .output;
+    if out.close_requested {
+        app.request_quit(&ctx);
     }
 }
 
@@ -1158,72 +1117,6 @@ pub fn right_rail(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 fn page_position(current: usize, count: usize, label: &str) -> String {
     let number = current.saturating_add(1).to_string();
     if label.is_empty() || label == number || current >= count { count.to_string() } else { format!("{number}/{count}") }
-}
-
-/// The rail's Page display menu: the layouts and the cover page (also View ▸ Page display).
-/// Returns the command a click asks for, for the caller to run.
-fn page_display_menu(ui: &mut egui::Ui, view: &DocView) -> Option<&'static str> {
-    let t = Tokens::get(ui.ctx());
-    ui.label(egui::RichText::new(tl!("Page display")).color(t.text_faint).small());
-    let mut picked = None;
-    for l in PageLayout::ORDER {
-        if ui.add(widgets::radio(view.layout == l, tl!(l.label()))).clicked() {
-            picked = Some(l.command());
-        }
-    }
-    ui.separator();
-    // Continuous scrolling is an independent checkbox over the base layout, as in Acrobat (#752).
-    let mut continuous = view.continuous();
-    if ui.add(widgets::checkbox(&mut continuous, tl!("Continuous scrolling"))).changed() {
-        picked = Some("view.continuous");
-    }
-    let mut gaps = view.show_page_gaps;
-    if ui.add(widgets::checkbox(&mut gaps, tl!("Show gaps between pages"))).changed() {
-        picked = Some("view.page_gaps");
-    }
-    let mut cover = view.cover;
-    if ui.add_enabled(view.cover_applies(), widgets::checkbox(&mut cover, tl!("Show cover page in two-page view"))).changed() {
-        picked = Some("view.layout.cover");
-    }
-    if picked.is_some() {
-        ui.close();
-    }
-    picked
-}
-
-/// The rail's Page display menu: Acrobat's view choices around the page display. Zoom changes
-/// apply at once; the command a click asks for is returned for the caller to run.
-fn rail_view_menu(ui: &mut egui::Ui, view: &mut DocView) -> Option<&'static str> {
-    let mut picked = None;
-    for (id, label) in [("view.fit_width_scrolling", "Fit to width scrolling"), ("view.fit_one_page", "Fit one full page")] {
-        if ui.button(tl!(label)).clicked() {
-            picked = Some(id);
-        }
-    }
-    ui.separator();
-    if ui.button(tl!("Actual size")).clicked() {
-        view.set_zoom(1.0);
-        ui.close();
-    }
-    if ui.button(tl!("Zoom to page level")).clicked() {
-        view.set_fit(Fit::Page);
-        ui.close();
-    }
-    if ui.button(tl!("Fit visible")).clicked() {
-        picked = Some("view.fit_visible");
-    }
-    ui.separator();
-    picked = page_display_menu(ui, view).or(picked);
-    ui.separator();
-    for (id, label) in [("view.read_mode", "Read mode"), ("view.full_screen", "Full screen mode")] {
-        if ui.button(tl!(label)).clicked() {
-            picked = Some(id);
-        }
-    }
-    if picked.is_some() {
-        ui.close();
-    }
-    picked
 }
 
 #[cfg(test)]
@@ -1238,129 +1131,5 @@ mod page_position_tests {
         assert_eq!(page_position(2, 180, ""), "180");
         assert_eq!(page_position(0, 0, "i"), "0");
         assert_eq!(page_position(usize::MAX, 3, "x"), "3");
-    }
-}
-
-#[cfg(test)]
-mod tab_widths {
-    use super::{MAC_CONTENT_LEFT, MAC_LIGHT, MAC_LIGHT_PITCH, MAC_LIGHTS_LEFT, MAC_TITLE_BAR, tab_cap};
-
-    /// Tabs that fit keep their own widths.
-    #[test]
-    fn tabs_that_fit_do_not_shrink() {
-        assert_eq!(tab_cap(&[200.0, 150.0], 400.0, 4.0, 110.0), None);
-        assert_eq!(tab_cap(&[], 0.0, 4.0, 110.0), None);
-    }
-
-    /// Too wide: narrow tabs keep their width, the wide ones share the rest equally, and
-    /// together they fill the strip exactly.
-    #[test]
-    fn wide_tabs_share_what_narrow_ones_leave() {
-        let natural = [120.0, 300.0, 300.0];
-        let cap = tab_cap(&natural, 500.0, 4.0, 110.0).expect("must shrink");
-        let used: f32 = natural.iter().map(|w| w.min(cap)).sum::<f32>() + 2.0 * 4.0;
-        assert!((used - 500.0).abs() < 0.01, "{cap} uses {used}");
-        assert!((cap - 186.0).abs() < 0.01, "{cap}");
-    }
-
-    /// Arrows appear only when the tabs can't fit even at their narrowest.
-    #[test]
-    fn arrows_only_when_the_narrowest_tabs_overflow() {
-        use super::tabs_overflow;
-        assert!(!tabs_overflow(&[250.0; 3], 600.0, 4.0, 180.0), "three shrunk tabs fit");
-        assert!(tabs_overflow(&[250.0; 4], 600.0, 4.0, 180.0), "four don't, even at 180");
-        assert!(!tabs_overflow(&[100.0; 5], 600.0, 4.0, 180.0), "narrow tabs fit as they are");
-        assert!(!tabs_overflow(&[], 0.0, 4.0, 180.0));
-    }
-
-    /// Tabs never get narrower than the minimum: past it, the strip scrolls instead.
-    #[test]
-    fn tabs_stop_at_their_minimum() {
-        assert_eq!(tab_cap(&[250.0; 12], 600.0, 4.0, 110.0), Some(110.0));
-        assert_eq!(tab_cap(&[250.0; 3], 0.0, 4.0, 110.0), Some(110.0));
-    }
-
-    /// Three 100-wide tabs, 4 apart, starting at x = 0.
-    fn three_slots() -> Vec<(usize, egui::Rect)> {
-        (0..3).map(|i| (i, egui::Rect::from_min_size(egui::pos2(i as f32 * 104.0, 0.0), egui::vec2(100.0, 30.0)))).collect()
-    }
-
-    /// A dragged tab lands past every other tab whose centre the pointer has crossed.
-    #[test]
-    fn a_dragged_tab_drops_past_the_centres_it_crossed() {
-        use super::drop_index;
-        let slots = three_slots();
-        // Centres at 50, 154 and 258.
-        assert_eq!(drop_index(&slots, 0, 10.0), 0, "still over itself");
-        assert_eq!(drop_index(&slots, 0, 160.0), 1, "past the middle tab's centre");
-        assert_eq!(drop_index(&slots, 0, 900.0), 2, "past the end");
-        assert_eq!(drop_index(&slots, 2, -50.0), 0, "before the start");
-        assert_eq!(drop_index(&slots, 2, 100.0), 1, "between the first and middle centres");
-        assert_eq!(drop_index(&[], 0, 100.0), 0);
-    }
-
-    /// The drop line sits in the gap the tab will land in, and not at all where it already is.
-    #[test]
-    fn the_drop_line_marks_the_gap_and_hides_when_nothing_moves() {
-        use super::drop_marker;
-        let slots = three_slots();
-        assert_eq!(drop_marker(&slots, 0, 0, 4.0), None);
-        assert_eq!(drop_marker(&slots, 1, 1, 4.0), None);
-        // The first tab dropped at the end: after the last tab.
-        assert_eq!(drop_marker(&slots, 0, 2, 4.0), Some(310.0));
-        // The first tab dropped between the middle and the last: in the gap between them.
-        assert_eq!(drop_marker(&slots, 0, 1, 4.0), Some(206.0));
-        // The last tab dropped at the start: before the first tab.
-        assert_eq!(drop_marker(&slots, 2, 0, 4.0), Some(-2.0));
-        assert_eq!(drop_marker(&[], 0, 1, 4.0), None);
-    }
-
-    /// Mirrored, the slots come back in reading order with x flipped, so the drop helpers read
-    /// the tabs from the right.
-    #[test]
-    fn mirrored_tabs_drop_in_their_reading_order() {
-        use super::{drop_index, drop_marker, reading_order};
-        // Drawn right to left: tab 0 at the right, tab 2 at the left.
-        let drawn: Vec<_> = three_slots().into_iter().map(|(k, r)| (2 - k, r)).collect();
-        let slots = reading_order(&drawn, true);
-        assert_eq!(slots.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1, 2]);
-        // Tab 0 (drawn at 208..308, beside Home) dragged to the far left lands at the end.
-        assert_eq!(drop_index(&slots, 0, -10.0), 2);
-        // Its drop line, flipped back, sits left of the leftmost tab.
-        assert_eq!(drop_marker(&slots, 0, 2, 4.0).map(|x| -x), Some(-2.0));
-        // Unmirrored, nothing changes.
-        assert_eq!(reading_order(&three_slots(), false), three_slots());
-        assert!(reading_order(&[], true).is_empty());
-    }
-
-    /// A mirrored strip goes to its reading start (the far end) once when it starts to scroll,
-    /// then leaves the offset to the user until it no longer scrolls.
-    #[test]
-    fn a_mirrored_strip_starts_at_its_reading_start_once() {
-        use super::mirrored_start;
-        assert_eq!(mirrored_start(true, 0.0, false), (None, false), "nothing to scroll");
-        assert_eq!(mirrored_start(true, 240.0, false), (Some(240.0), true), "it just started to scroll");
-        assert_eq!(mirrored_start(true, 240.0, true), (None, true), "once only");
-        assert_eq!(mirrored_start(true, 0.0, true), (None, false), "it stopped scrolling: next time starts again");
-        assert_eq!(mirrored_start(false, 240.0, false), (None, false), "unmirrored, the start is offset 0");
-        assert_eq!(mirrored_start(true, f32::NAN, false), (None, false));
-    }
-
-    #[test]
-    fn shown_tabs_take_their_capped_widths_and_the_gaps() {
-        use super::tabs_shown_width;
-        assert_eq!(tabs_shown_width(&[100.0, 200.0], None, 4.0), 304.0);
-        assert_eq!(tabs_shown_width(&[100.0, 200.0], Some(150.0), 4.0), 254.0);
-        assert_eq!(tabs_shown_width(&[], None, 4.0), 0.0);
-    }
-
-    #[test]
-    fn the_mac_title_bar_centres_and_clears_the_traffic_lights() {
-        // The lights are centred in the bar, and content keeps the same gap after them (#789).
-        let margin = (MAC_TITLE_BAR - MAC_LIGHT) / 2.0;
-        let lights_end = MAC_LIGHTS_LEFT + 2.0 * MAC_LIGHT_PITCH + MAC_LIGHT;
-        assert_eq!(MAC_CONTENT_LEFT - lights_end, margin);
-        // `egui::Margin` is in `i8`.
-        assert!(MAC_CONTENT_LEFT <= f32::from(i8::MAX));
     }
 }

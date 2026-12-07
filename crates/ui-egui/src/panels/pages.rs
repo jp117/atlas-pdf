@@ -1,278 +1,159 @@
-use super::{Align, Align2, Color32, CornerRadius, DocInfo, Layout, Nav, Rect, Sense, Stroke, Tokens, icons, pos2, theme, vec2};
+use super::right::PanelResult;
+use super::{Nav, PdfCraftApp};
+use craft::behavior::GesturePhase;
+use craft::keymap::CommandRef;
+use craft::pages::ui::{PageThumbnails, ThumbnailEvent, moved_page};
+use craft::ui::contract::{Props, Show, ShowContainer};
+use craft::ui::display::Text;
+use craft::ui::menu::{Menu, MenuItem, PanelRow};
+use craft::ui::style::DataColor;
 
-/// Page tools in the Pages panel's header (#4415): a menu, as Bookmark options is in its panel,
-/// to insert a blank page or pages from a file, rotate, extract and delete. Each runs its
-/// command on the selected pages (the current page when none is), so it does what Pages ▸ …
-/// does; the items say so, apart from the thumbnails' own menu. `enabled` is false while the
-/// document may not be assembled or a dialog is open. Returns the command a click asks for.
-pub(super) fn page_tools(ui: &mut egui::Ui, enabled: bool) -> Option<&'static str> {
-    let tools: [(&'static str, &str); 6] = [
-        ("page.insert_blank", tl!("Insert a blank page after the selection")),
-        ("page.insert", tl!("Insert pages from a file after the selection…")),
-        ("page.rotate_ccw", tl!("Rotate the selected pages counterclockwise")),
-        ("page.rotate", tl!("Rotate the selected pages clockwise")),
-        ("page.extract", tl!("Extract the selected pages…")),
-        ("page.delete", tl!("Delete the selected pages")),
-    ];
-    let mut picked = None;
-    ui.add_enabled_ui(enabled, |ui| {
-        let more = icons::button(ui, "ellipsis", 26.0, false, tl!("Page tools"));
-        egui::Popup::menu(&more).show(|ui| {
-            ui.set_min_width(260.0);
-            for (id, label) in tools {
-                let Some(spec) = pdfcraft_engine::commands::command(id) else { continue };
-                let item = egui::Button::image_and_text(icons::image(spec.icon, 16.0, ui.visuals().text_color()), label);
-                if ui.add(item).clicked() {
-                    picked = Some(id);
-                    ui.close();
-                }
-            }
-        });
-    });
-    picked
+/// The Pages panel's tools menu rows: insert a blank page or pages from a file, rotate, extract and delete. Each
+/// runs its command on the selected pages (the current page when none is), so it does what Pages ▸ … does.
+pub(super) fn tools_menu(_app: &PdfCraftApp) -> Vec<PanelRow> {
+    // The commands are enabled by the catalog's own gate (`doc.allows_assembly()`, no dialog).
+    ["page.insert_blank", "page.insert", "page.rotate_ccw", "page.rotate", "page.extract", "page.delete"]
+        .into_iter()
+        .map(|id| PanelRow::Command(CommandRef::new(id)))
+        .collect()
 }
 
-/// Size controls stay above the scroll area, so they remain reachable on long documents.
-pub(super) fn thumbnail_size(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::DocView, enabled: bool) {
+/// The page thumbnails. A click goes to the page; ⌘/Ctrl-click and ⇧-click pick several pages (the selection page
+/// commands and Print act on) without moving the document. The context menu offers Extract, Cut, Copy and Paste on
+/// the picked pages; dragging moves them to the gap they are dropped on.
+pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
+    let mut result = PanelResult::default();
+    let Some((index, id)) = app.active_ids() else { return result };
+    let modal = app.modal_open() || app.palette_open;
+    let Some(doc) = app.session.get(id) else { return result };
+    let editable = doc.allows_assembly() && doc.read_only_reason.is_none() && !modal;
+    let count = doc.info.pages.len();
+    let Some(view) = app.views.get_mut(index) else { return result };
+
+    if view.selected.items.len() > 1 {
+        let count = view.selected.items.len().to_string();
+        Text::new(crate::i18n::fmt(tl!("{n} pages selected"), &[("n", &count)])).show(ui);
+    }
+
+    let source = crate::canvas::pictures::DocPages::new(&app.session, id);
     let before = view.thumbnail_zoom();
-    let mut zoom = before;
-    let label = ui
-        .horizontal(|ui| {
-            let label = ui.label(egui::RichText::new(tl!("Thumbnail size")).small().color(t.text_muted));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(egui::RichText::new(format!("{:.0}%", before * 100.0)).small().color(t.text_muted));
-            });
-            label
-        })
-        .inner;
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.spacing_mut().slider_width = (ui.available_width() - 52.0 - 2.0 * ui.spacing().item_spacing.x).max(1.0);
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled_ui(zoom > *crate::canvas::THUMBNAIL_ZOOM_RANGE.start(), |ui| {
-                    icons::button(ui, "zoom-out", 26.0, false, tl!("Smaller thumbnails"))
-                })
-                .inner
-                .clicked()
-            {
-                zoom -= 0.25;
-            }
-            let mut percent = zoom * 100.0;
-            let range = (*crate::canvas::THUMBNAIL_ZOOM_RANGE.start() * 100.0)..=(*crate::canvas::THUMBNAIL_ZOOM_RANGE.end() * 100.0);
-            ui.scope(|ui| {
-                // The regular field fill blends into this panel; keep the slider's full rail visible.
-                ui.visuals_mut().widgets.inactive.bg_fill = t.border;
-                let slider = ui.add(egui::Slider::new(&mut percent, range).step_by(1.0).show_value(false).trailing_fill(true)).labelled_by(label.id);
-                slider.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(percent), tl!("Thumbnail size")));
-            });
-            zoom = percent / 100.0;
-            if ui
-                .add_enabled_ui(zoom < *crate::canvas::THUMBNAIL_ZOOM_RANGE.end(), |ui| {
-                    icons::button(ui, "zoom-in", 26.0, false, tl!("Larger thumbnails"))
-                })
-                .inner
-                .clicked()
-            {
-                zoom += 0.25;
-            }
-        });
-    });
+    let mut zoom = f64::from(before);
+    let current = view.current();
+    let grid_id = crate::canvas::organize::pages_panel_grid_id(view);
+    let dragging = craft::ui::runtime::drag::active::<craft::ui::contract::ListDrag<usize>>(ui.ctx()).is_some_and(|drag| drag.list == grid_id);
+    let reveal = (!dragging && (view.panel_followed != Some(current) || view.panel_zoom_followed != before)).then_some(current);
+    view.panel_followed = Some(current);
+    view.panel_zoom_followed = before;
+    let output = PageThumbnails::new(tl!("Pages"), &source, &mut view.selected, current, DataColor::new(egui::Color32::WHITE))
+        .id(grid_id)
+        .picks_beside_current(true)
+        .editable(editable)
+        .reveal(reveal)
+        .size(&mut zoom)
+        .show(ui);
+    let zoom = zoom as f32;
     if zoom != before {
         view.set_thumbnail_zoom(zoom);
     }
-    ui.add_space(6.0);
-}
 
-/// The page thumbnails. A click goes to the page; ⌘/Ctrl-click and ⇧-click pick several pages
-/// (the selection page commands and Print act on) without moving the document. Right-click
-/// offers Extract, Cut, Copy and Paste on the selection, or on the page clicked; dragging
-/// moves the selection, or the page grabbed, to the gap it is dropped on.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn pages(
-    ui: &mut egui::Ui,
-    t: &Tokens,
-    info: &DocInfo,
-    view: &mut crate::DocView,
-    modal: bool,
-    keys: crate::page_keys::PageKeys,
-    editable: bool,
-    nav: &mut Option<Nav>,
-) {
-    let focus_id = ui.make_persistent_id(("pages-keyboard", view.id));
-    view.pages_focus_id = Some(focus_id);
-    let keyboard = ui.interact(ui.clip_rect(), focus_id, Sense::focusable_noninteractive());
-    keyboard.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), tl!("Pages")));
-    let owns_keyboard = keyboard.has_focus();
-    // Escape remains with the panel after the pointer moves away.
-    ui.memory_mut(|m| m.set_focus_lock_filter(focus_id, egui::EventFilter { escape: true, ..Default::default() }));
-    // Escape drops the selection while the pointer is over the panel and nothing else wants the key.
-    if !view.selected.is_empty()
-        && (owns_keyboard || !ui.ctx().egui_wants_keyboard_input())
-        && (owns_keyboard || ui.rect_contains_pointer(ui.clip_rect()))
-        && keys.take(ui.ctx(), egui::Key::Escape)
-    {
-        view.clear_page_selection(Some(view.current));
+    view.pages_focus_id = Some(output.response.id);
+    view.pages_panel = editable.then_some(output.response.rect);
+    view.panel_gap = if editable { output.file_gap } else { None };
+
+    let menu_id = output.response.id.with("page-menu");
+    let mut target: Option<usize> = ui.data(|d| d.get_temp::<Option<usize>>(menu_id)).flatten();
+    for event in output.events {
+        match event {
+            ThumbnailEvent::Go(page) => result.nav = Some(Nav::Page(page)),
+            ThumbnailEvent::Reorder(edit) => {
+                let ended = matches!(edit.phase(), Some(GesturePhase::Commit) | None);
+                let Some(mv) = edit.value().filter(|_| ended && editable) else { continue };
+                let mut pages = mv.keys.clone();
+                pages.sort_unstable();
+                pages.dedup();
+                let Some(&first) = pages.first() else { continue };
+                let contiguous = pages.windows(2).all(|w| w[1] == w[0] + 1);
+                // A drop where the pages already are changes nothing.
+                if mv.copy || (contiguous && mv.to == first) {
+                    continue;
+                }
+                let to = mv.to;
+                view.select_pages(&(to..to + pages.len()).collect::<Vec<_>>());
+                view.view.current = moved_page(mv, current, count);
+                result.edit = Some(pdfcraft_engine::Edit::MovePages { pages, to });
+            }
+            ThumbnailEvent::Delete(_) => {
+                // The menu bar owns keys while its menu is open, even over the thumbnails.
+                if editable && !craft::ui::menu::bar::is_open(ui.ctx()) {
+                    delete_pages(view, count, doc.edit_generation());
+                }
+            }
+            ThumbnailEvent::ContextMenu(request) => target = Some(request.key),
+            ThumbnailEvent::FilesDropped { insert, files, .. } => {
+                view.panel_gap = Some(insert);
+                view.dropped_files = Some((insert, files));
+            }
+            _ => {}
+        }
     }
-    // Delete (or Backspace) deletes the selection, or the current page, likewise.
-    if editable
-        && (owns_keyboard || !ui.ctx().egui_wants_keyboard_input())
-        && (owns_keyboard || ui.rect_contains_pointer(ui.clip_rect()))
-        && (keys.take(ui.ctx(), egui::Key::Delete) || keys.take(ui.ctx(), egui::Key::Backspace))
-    {
-        delete_pages(view, info.pages.len());
-    }
-    // A new current page scrolls its thumbnail into view, as little as it takes (Acrobat), but
-    // not while thumbnails are dragged: then the change counts as seen. A wheel turned or a
-    // scroll bar dragged by the user already wins over a scroll to a place in egui.
-    let follow = view.panel_followed != Some(view.current) && view.panel_drag.is_none();
-    view.panel_followed = Some(view.current);
-    let available = (ui.available_width() - 16.0).max(1.0);
-    let usual = (ui.available_width() - 40.0).clamp(1.0, 150.0);
-    let w = (usual * view.thumbnail_zoom()).min(available);
-    let count = info.pages.len();
-    let mut rows: Vec<Rect> = Vec::with_capacity(info.pages.len());
-    let mut dropped = false;
-    for (i, p) in info.pages.iter().enumerate() {
-        ui.vertical_centered(|ui| {
-            let h = w * p.height / p.width.max(1.0);
-            let sense = if editable { Sense::click_and_drag() } else { Sense::click() };
-            let (rect, resp) = ui.allocate_exact_size(vec2(w + 16.0, h + 16.0), sense);
-            rows.push(rect);
-            if rect.intersects(ui.clip_rect().expand(200.0)) {
-                view.need_thumbnail(i, rect.intersects(ui.clip_rect()));
+
+    if let Some(page) = target {
+        let menu = Menu::context(tl!("Pages"), &output.response).show(ui, |ui, _| {
+            if MenuItem::new(tl!("Extract pages")).show(ui).ran {
+                view.pending_action = Some(crate::canvas::ViewAction::Extract);
             }
-            // Only the primary button drags pages (the middle button scrolls, the secondary one opens the menu).
-            if resp.drag_started_by(egui::PointerButton::Primary) {
-                if !view.target_pages().contains(&i) {
-                    view.click_page(i, egui::Modifiers::NONE, true);
+            if MenuItem::new(tl!("Split document…")).show(ui).ran {
+                if view.selected.items.is_empty() {
+                    view.select_pages(&[page]);
                 }
-                view.panel_drag = Some(view.target_pages());
+                view.pending_action = Some(crate::canvas::ViewAction::SplitBeforeSelected);
             }
-            if resp.drag_stopped() {
-                dropped = true;
+            if MenuItem::new(tl!("Replace pages…")).enabled(editable).show(ui).ran {
+                view.pending_action = Some(crate::canvas::ViewAction::ReplacePages);
             }
-            let info = crate::i18n::fmt(tl!("Page {label}"), &[("label", &p.label)]);
-            let picked = view.selected.contains(&i);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, picked, info.clone()));
-            // The current page keeps its heavier border; picked pages share its fill.
-            let selected = i == view.current;
-            let press = theme::Press::track(ui, &resp);
-            press.wash(ui, rect, 8, selected || picked);
-            if picked {
-                ui.painter().rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
+            if MenuItem::new(tl!("Cut")).enabled(editable).show(ui).ran {
+                view.pending_action = Some(crate::canvas::ViewAction::CopyPages { cut: true });
             }
-            let pr = rect.translate(press.offset()).shrink(8.0);
-            ui.painter().rect_filled(pr, CornerRadius::ZERO, Color32::WHITE);
-            if let Some(tex) = view.thumb(i) {
-                ui.painter().image(tex.id(), pr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            if MenuItem::new(tl!("Copy")).show(ui).ran {
+                view.pending_action = Some(crate::canvas::ViewAction::CopyPages { cut: false });
             }
-            ui.painter().rect_stroke(
-                pr,
-                CornerRadius::ZERO,
-                Stroke::new(if selected { 2.0 } else { 1.0 }, if selected { t.accent } else { t.border }),
-                egui::StrokeKind::Outside,
-            );
-            let label = ui.label(egui::RichText::new(&p.label).font(theme::medium(12.0)).color(if selected || picked {
-                t.accent_text
-            } else {
-                t.text_muted
-            }));
-            if follow && selected {
-                ui.scroll_to_rect(rect.union(label.rect), None);
+            if MenuItem::new(tl!("Paste after")).enabled(editable).show(ui).ran {
+                view.pending_action = Some(crate::canvas::ViewAction::PastePages);
             }
-            let resp = theme::hand(resp);
-            if resp.clicked() {
-                ui.memory_mut(|m| m.request_focus(focus_id));
-                let m = ui.input(|i| i.modifiers);
-                if m.shift || m.command {
-                    view.click_page(i, m, true);
-                } else {
-                    view.clear_page_selection(Some(i));
-                    // A page clicked here is in view already: the panel stays put.
-                    view.panel_followed = Some(i);
-                    *nav = Some(Nav::Page(i));
-                }
+            // Never every page: a document keeps at least one.
+            let some_left = view.target_pages().len() < count;
+            if MenuItem::new(tl!("Delete pages")).enabled(editable && some_left).show(ui).ran {
+                delete_pages(view, count, doc.edit_generation());
             }
-            resp.context_menu(|ui| {
-                // A page outside the selection becomes the selection, as in the organize grid.
-                if !view.target_pages().contains(&i) {
-                    view.click_page(i, egui::Modifiers::NONE, true);
-                }
-                if ui.button(tl!("Extract pages")).clicked() {
-                    view.pending_action = Some(crate::canvas::ViewAction::Extract);
-                    ui.close();
-                }
-                if ui.button(tl!("Split document…")).clicked() {
-                    if view.selected.is_empty() {
-                        view.select_pages(&[i]);
-                    }
-                    view.pending_action = Some(crate::canvas::ViewAction::SplitBeforeSelected);
-                    ui.close();
-                }
-                if ui.add_enabled(editable, egui::Button::new(tl!("Replace pages…"))).clicked() {
-                    view.pending_action = Some(crate::canvas::ViewAction::ReplacePages);
-                    ui.close();
-                }
-                ui.separator();
-                if ui.add_enabled(editable, egui::Button::new(tl!("Cut"))).clicked() {
-                    view.pending_action = Some(crate::canvas::ViewAction::CopyPages { cut: true });
-                    ui.close();
-                }
-                if ui.button(tl!("Copy")).clicked() {
-                    view.pending_action = Some(crate::canvas::ViewAction::CopyPages { cut: false });
-                    ui.close();
-                }
-                if ui.add_enabled(editable, egui::Button::new(tl!("Paste after"))).clicked() {
-                    view.pending_action = Some(crate::canvas::ViewAction::PastePages);
-                    ui.close();
-                }
-                ui.separator();
-                let some_left = view.target_pages().len() < count;
-                // Never every page: a document keeps at least one.
-                if ui.add_enabled(editable && some_left, egui::Button::new(tl!("Delete pages"))).clicked() {
-                    delete_pages(view, count);
-                    ui.close();
-                }
-            });
         });
-        ui.add_space(4.0);
+        if menu.output.closed.is_some() {
+            target = None;
+        }
     }
+<<<<<<< HEAD
     crate::atlas::page_drop::panel(ui, t, view.id, &rows, editable && !modal); // Atlas fork: pages from another window land here.
     page_drag(ui, t, view, &rows, dropped);
     file_drop(ui, t, view, &rows, editable && !modal);
+=======
+    // PLAN: the open menu's target is egui temp data; the panel's component memory would hold it (as `history.rs`
+    // does) once pdf-chrome-w13 passes the body its `BodyCx`.
+    ui.data_mut(|d| d.insert_temp(menu_id, target));
+    result
+>>>>>>> v0.23.2
 }
 
-/// Files dragged in from outside go to the gap under the pointer: remember where the panel is
-/// and that gap, for the app to take the drop, and show where the pages would go.
-fn file_drop(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::DocView, rows: &[Rect], editable: bool) {
-    if !editable {
-        return;
-    }
-    let clip = ui.clip_rect();
-    view.pages_panel = Some(clip);
-    let pointer = ui.input(|i| i.pointer.hover_pos()).filter(|p| clip.contains(*p));
-    view.panel_gap = pointer.filter(|_| view.panel_drag.is_none()).and_then(|p| panel_gap(rows, p.y));
-    if pointer.is_none() || ui.input(|i| i.raw.hovered_files.is_empty()) {
-        return;
-    }
-    let painter = ui.painter().with_clip_rect(clip);
-    painter.rect_stroke(clip.shrink(2.0), CornerRadius::same(6), Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
-    if let (Some(gap), Some(first), Some(last)) = (view.panel_gap, rows.first(), rows.last()) {
-        let y = rows.get(gap).map_or(last.bottom() + 2.0, |r| r.top() - 3.0);
-        painter.line_segment([pos2(first.left(), y), pos2(first.right(), y)], Stroke::new(3.0, t.accent));
-    }
-}
-
-/// Queue deleting the selection (or the current page) of a document of `n` pages, unless that
-/// would leave no page. The selection goes; the current page stays on the page it showed, or on
-/// the page that follows the deleted ones.
-fn delete_pages(view: &mut crate::DocView, n: usize) {
+/// Ask before deleting the selection (or the current page) of a document of `n` pages whose
+/// edits are at `generation`, unless that would leave no page. The pages and the generation are
+/// captured now; the current page and the selection change only when the confirmation deletes
+/// them, and an edit that ran since drops the ask.
+fn delete_pages(view: &mut crate::DocView, n: usize, generation: u64) {
     let mut pages = view.target_pages();
     pages.sort_unstable();
     pages.dedup();
     if pages.is_empty() || pages.len() >= n {
         return;
     }
+<<<<<<< HEAD
     // Deleted pages before it shift it up; if it was deleted itself, the page after the deleted
     // run lands where it was (or the last page, when the deletion ran to the end).
     let before = pages.iter().filter(|p| **p < view.current).count();
@@ -377,4 +258,7 @@ mod page_moves {
         let order: Vec<usize> = (0..5).map(|p| moved_index(p, &[3], 0)).collect();
         assert_eq!(order, [1, 2, 3, 0, 4]);
     }
+=======
+    view.pending_action = Some(crate::canvas::ViewAction::ConfirmDeletePages { pages, generation });
+>>>>>>> v0.23.2
 }

@@ -1,38 +1,34 @@
-use super::*;
-use crate::page_keys::PageKeys;
+use super::{PdfCraftApp, QuickTool, RightPanel, object_ui, prepare};
 
 impl PdfCraftApp {
+    /// The keys the app reads itself, after the runtime has fired the catalog's commands (V and H
+    /// are the chords of `view.select_tool` and `view.hand_tool`; the held Space is the tool host's
+    /// momentary Hand) and the tool host has taken its tools' keys.
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
-        use egui::Key;
-        // "Save changes?" is modal: its keys are its own (⌘D is Don't save there, not Document
-        // properties; Escape cancels it rather than clearing a selection), and nothing may run
-        // underneath it. They are read here, before the canvas can consume them.
-        if self.close_request.is_some() {
-            // These dialogs are drawn after the save prompt and own the keyboard while open.
-            // Don't let Escape or Return resolve unsaved work underneath one.
-            #[cfg(not(target_arch = "wasm32"))]
-            if self.script_pending.as_ref().is_some_and(|pending| pending.has_prompt()) {
-                return;
-            }
-            let covered = self.pending_link.is_some()
-                || self.pending_remote_link.is_some()
-                || self.pending_full_screen.is_some()
-                || self.updates.open
-                || self.dialog.is_some()
-                || self.unlock_prompt.is_some();
-            if !covered && let Some(choice) = dialogs::save_prompt_key(ctx, &mut self.save_prompt_button) {
-                self.resolve_close(ctx, choice);
-            }
+        // Dialogs and prompts are modal: nothing runs underneath them (⌘W closed the file behind
+        // Preferences, #870).
+        if self.modal_open() || self.prompts.full_screen.is_some() {
             return;
         }
-        // The other dialogs and prompts are modal too (⌘W closed the file behind Preferences,
-        // #870).
-        if self.modal_open() {
-            return;
+        // The window's Escape: the one no component took this pass (a dialog, a menu, a field, the
+        // canvas's tool and sessions all take theirs first). Escape moves nothing, so the
+        // direction does not matter.
+        let cancel = craft::ui::runtime::keys::with_window_intents(ctx, false, |window| window.take_exact(&craft::behavior::Intent::Cancel));
+        if cancel {
+            self.escape(ctx);
         }
+    }
+
+    /// The app's one Escape arm, run once after the tool host has taken Escape: it closes Find,
+    /// or else leaves full screen. Esc closes one thing at a time (#5302): the camera, a field, a
+    /// selection and an open menu took theirs before this arm, so full screen stays while any of
+    /// them is open. With Preferences ▸ Esc leaves full screen off, only ⌘L / Ctrl+L leaves it. A
+    /// Combine file shown large keeps Escape for itself.
+    fn escape(&mut self, _ctx: &egui::Context) {
         if let Some(view) = self.active.and_then(|i| self.views.get_mut(i))
-            && view.auto_scroll.escape(ctx)
+            && view.escape_closes_find()
         {
+<<<<<<< HEAD
             return;
         }
         // The in-window menu bar holds the keys while one of its menus is open or it has the
@@ -85,70 +81,38 @@ impl PdfCraftApp {
             canvas::shortcuts(&mut self.views[i], ctx, keys, chords && page_chords, self.scroll_speed);
             self.clipboard_keys(i, ctx);
             self.image_pick_keys(i, ctx);
+=======
+            view.find = None;
+        } else if self.full_screen() && self.full_screen_escape_exits && self.combine_tab.preview.is_none() {
+            self.set_full_screen(false);
+>>>>>>> v0.23.2
         }
     }
 }
 
 impl PdfCraftApp {
-    /// ⌘A selects all of the document or the page grid, unless a text field or overlay owns the
-    /// keyboard.
-    fn select_all_keys(&mut self, i: usize, ctx: &egui::Context) {
-        use egui::Key;
-        let pages_owns_keyboard =
-            self.right == Some(RightPanel::Pages) && self.views[i].pages_focus_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
-        if self.dialog.is_none()
-            && !self.palette_open
-            && (pages_owns_keyboard || !ctx.egui_wants_keyboard_input())
-            && ctx.input_mut(|input| input.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::A)))
-        {
-            let view = &self.views[i];
-            // A paragraph or text box open for typing keeps ⌘A for its own text.
-            let edit_objects = self.quick_tool == QuickTool::EditText && view.line_editor.is_none() && view.content.draft.is_none();
-            if pages_owns_keyboard {
-                self.views[i].select_all_pages();
-            } else if let Some(doc) = self.session.get(view.id).filter(|d| edit_objects && d.allows_modification()) {
-                object_ui::select_all(&mut self.views[i], doc);
-            } else if self.is_preparing() {
-                if let Some(doc) = self.session.get(self.views[i].id) {
-                    prepare::select_all(&mut self.views[i], &doc.form);
-                }
-            } else {
-                self.views[i].select_all();
-            }
-        }
-    }
-
-    /// The quick tools' keys, as in Acrobat: V selects, H pans, and holding Space pans until it
-    /// is released. Plain letters, so not while a text field, a form field, a dialog, the palette
-    /// or a menu has the keyboard.
-    fn tool_keys(&mut self, i: usize, ctx: &egui::Context) {
-        use egui::Key;
-        let keys = self.page_keys;
-        let free = self.dialog.is_none() && !self.palette_open && !ctx.egui_wants_keyboard_input() && self.views[i].forms.focus.is_none();
-        let free = free && !keys.over();
-        let (plain, space) = (ctx.input(|input| input.modifiers.is_none()), PageKeys::held(ctx, Key::Space));
-        if let Some(previous) = self.space_hand
-            && !space
-        {
-            self.space_hand = None;
-            if self.quick_tool == QuickTool::Hand {
-                self.quick_tool = previous;
-            }
-        }
-        if !free || !plain {
+    /// Select all (`edit.select_all`): the page grid's pages while the Pages panel has the
+    /// keyboard, else the document's objects, fields or text for the tool in use. The runtime fires
+    /// the command only when no modal or text field has the key.
+    pub(crate) fn select_all(&mut self, i: usize, ctx: &egui::Context) {
+        if self.views.get(i).is_none() {
             return;
         }
-        if keys.pressed(ctx, Key::V) {
-            self.quick_tool = QuickTool::Select;
-            self.space_hand = None;
-        }
-        if keys.pressed(ctx, Key::H) {
-            self.quick_tool = QuickTool::Hand;
-            self.space_hand = None;
-        }
-        if space && self.space_hand.is_none() && self.quick_tool != QuickTool::Hand {
-            self.space_hand = Some(self.quick_tool);
-            self.quick_tool = QuickTool::Hand;
+        let pages_owns_keyboard =
+            self.right() == Some(RightPanel::Pages) && self.views[i].pages_focus_id.is_some_and(|id| ctx.memory(|m| m.has_focus(id)));
+        let view = &self.views[i];
+        // A paragraph or text box open for typing keeps ⌘A for its own text.
+        let edit_objects = self.quick_tool == QuickTool::EditText && view.session.line_editor.is_none() && view.session.content.draft.is_none();
+        if pages_owns_keyboard {
+            self.views[i].select_all_pages();
+        } else if let Some(doc) = self.session.get(view.id).filter(|d| edit_objects && d.allows_modification()) {
+            object_ui::select_all(&mut self.views[i], doc);
+        } else if self.is_preparing() {
+            if let Some(doc) = self.session.get(self.views[i].id) {
+                prepare::select_all(&mut self.views[i], &doc.form);
+            }
+        } else {
+            self.views[i].select_all();
         }
     }
 }
