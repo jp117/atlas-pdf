@@ -17,8 +17,8 @@ use crate::{PdfCraftApp, RightPanel};
 
 pub(super) mod tab_context;
 
-/// The app's name in the menus the layouts write (About, Hide, Quit).
-pub(crate) const APP_NAME: &str = "PdfCraft";
+/// The app's name in the menus the layouts write (About, Hide, Quit). Atlas fork: the brand's.
+pub(crate) const APP_NAME: &str = pdfcraft_atlas::brand::APP_NAME;
 
 /// Menu-only commands. The registry's commands keep their own ids.
 pub(crate) const CUT: &str = "edit.cut";
@@ -219,7 +219,8 @@ const SIGN: &[&str] = &[
 ];
 const WINDOW: &[&str] = &["view.next_tab", "view.previous_tab"];
 const HELP: &[&str] =
-    &["help.shortcuts", SEP, "help.app_page", "help.github", "help.website", "help.discord", SEP, "help.check_updates", SEP, "help.about"];
+    // Atlas fork: no ArtCraft web page, website or Discord.
+    &["help.shortcuts", SEP, "help.github", SEP, "help.check_updates", SEP, "help.about"];
 
 /// Where the menu bar lists command `id`: the English titles of its menu and submenu, top menu first,
 /// as [`MenuBar`] builds them. The shortcuts window groups its rows by them. `None` for a command

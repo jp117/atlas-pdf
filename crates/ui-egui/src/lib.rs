@@ -9,17 +9,12 @@
 // The settings object in `persist` is one `json!` literal past the default limit of 128.
 #![recursion_limit = "256"]
 
-/// PdfCraft as craft-update knows it, with its 128 px icon and accent colour: the update
-/// prompt shows both, and an AppImage's menu entry gets the icon.
-#[cfg(not(target_arch = "wasm32"))]
-pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
-    icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.pdfcraft.png")),
-    accent: Some([0xb7, 0x02, 0x28]),
-    ..craft::update::suite::PDFCRAFT
-};
+// Atlas fork: no craft-update `UPDATE_APP`, which installs PdfCraft's releases; Atlas PDF updates from its own (`atlas::updates`).
 
-/// PdfCraft as the framework's services know it (the host, About, recovery).
-pub const APP_INFO: craft::host::AppInfo = craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: env!("CARGO_PKG_VERSION") };
+/// PdfCraft as the framework's services know it (the host, About, recovery). The id keeps
+/// PdfCraft's theme; the name is Atlas PDF's (Atlas fork).
+pub const APP_INFO: craft::host::AppInfo =
+    craft::host::AppInfo { id: "pdfcraft", name: pdfcraft_atlas::brand::APP_NAME, version: env!("CARGO_PKG_VERSION") };
 
 /// Translate an English UI string into the current language (see [`i18n`]).
 macro_rules! tl {
@@ -56,6 +51,9 @@ mod editing;
 mod home;
 mod hotbar;
 mod panels;
+// Atlas fork: Atlas PDF's own code (its updater; the rest comes back with its ports).
+#[cfg(not(target_arch = "wasm32"))]
+mod atlas;
 pub mod panes;
 pub mod tab_group;
 pub use print_ui::{
@@ -88,7 +86,6 @@ pub use workflows::js_dialogs::JsDialog;
 pub use workflows::ocr_verify::{OcrVerify, Phase};
 
 mod app;
-pub(crate) mod brand;
 pub(crate) mod colour_picker;
 pub(crate) mod credits_data;
 pub mod fonts;
@@ -139,6 +136,7 @@ use platform::macos_association;
 #[cfg(not(target_arch = "wasm32"))]
 use platform::open_worker;
 pub use platform::ui_scale;
+pub use platform::updates; // Atlas fork: the desktop app's update source and updater.
 #[cfg(not(target_arch = "wasm32"))]
 use state::OpenRequest;
 pub use state::{
@@ -392,11 +390,13 @@ pub struct PdfCraftApp {
     /// The border new Fill & Sign text starts each launch with, kept across launches: what Make
     /// Current Properties Default last took from typed text (none at first).
     pub fill_text_default: fill_sign::TextBorder,
-    /// The update check, its prompt and the self-update.
+    /// How to ask for the latest release (the desktop app sets it; see `updates`). Atlas fork:
+    /// in place of craft-update, which updates to PdfCraft's releases.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) updater: craft::update::updater::Updater,
-    /// The desktop app asks for a newer release once it has started (Preferences permitting).
-    pub(crate) startup_check: bool,
+    pub update_source: Option<UpdateSource>,
+    /// Atlas fork: Atlas PDF's state (the update check, and an installed copy's updater).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) atlas: atlas::AtlasState,
     /// Lists the Print dialog's printers in the background (the desktop app sets it; see
     /// [`PrinterSource`]).
     pub printer_source: Option<PrinterSource>,

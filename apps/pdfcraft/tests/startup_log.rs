@@ -53,7 +53,7 @@ fn startup_breadcrumbs_reach_the_portable_log_before_quit() {
             .env("XDG_CONFIG_HOME", &root)
             .env("XDG_DATA_HOME", &root)
             .env_remove("WAYLAND_DISPLAY")
-            .env_remove("PDFCRAFT_CONFIG_DIR")
+            .env_remove("ATLASPDF_CONFIG_DIR")
             .env("DISPLAY", format!(":{}", number.trim()))
             .env("PDFCRAFT_RENDERER", "gl")
             .env("RUST_LOG", "info")
@@ -62,7 +62,8 @@ fn startup_breadcrumbs_reach_the_portable_log_before_quit() {
             .unwrap(),
     );
     let deadline = Instant::now() + Duration::from_secs(60);
-    let log = root.join("PdfCraftData/logs/pdfcraft.log");
+    // Atlas fork: Atlas PDF's portable folder, and its `ATLASPDF_CONFIG_DIR` above.
+    let log = root.join("AtlasPDFData/logs/pdfcraft.log");
     let mut socket = loop {
         if log.exists()
             && std::fs::read_to_string(&log).unwrap_or_default().contains("first UI pass finished")

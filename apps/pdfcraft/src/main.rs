@@ -40,6 +40,11 @@ use pdfcraft_ui_egui::PdfCraftApp;
 
 #[cfg(target_os = "macos")]
 mod apple_events;
+// Atlas fork: Setup's hooks and in-place updates; the Linux AppImage's updates and menu entry.
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod atlas_install;
+#[cfg(target_os = "windows")]
+mod atlas_register;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
@@ -54,6 +59,7 @@ mod profile_root;
 mod reopen;
 mod single_instance;
 mod startup;
+mod updates;
 #[cfg(target_os = "windows")]
 mod window_placement;
 #[cfg(test)]
@@ -61,8 +67,10 @@ mod window_placement;
 mod windows_manifest;
 
 /// Freedesktop app id: the `.desktop` file name and the hicolor icon name.
-const APP_ID: &str = "ai.storyteller.pdfcraft";
-const NIGHTLY_APP_ID: &str = "ai.storyteller.pdfcraft.nightly";
+// Atlas fork: the AppImage's launcher entry names this id (pdfcraft_atlas::brand::APP_ID). Atlas
+// ships no nightlies, so a nightly build keeps it too and never takes PdfCraft's.
+const APP_ID: &str = pdfcraft_atlas::brand::APP_ID;
+const NIGHTLY_APP_ID: &str = APP_ID;
 
 /// The app icon (assets/app-icon/README.md). macOS gets the version on Apple's icon grid, with a
 /// transparent margin; Windows and Linux get the full-bleed tile.
@@ -85,7 +93,8 @@ fn app_id() -> &'static str {
 }
 
 fn app_title() -> &'static str {
-    if is_nightly() { "PdfCraft Nightly" } else { "PdfCraft" }
+    // Atlas fork: the brand's name, nightly or not.
+    pdfcraft_atlas::brand::APP_NAME
 }
 
 fn app_icon_png() -> &'static [u8] {
@@ -187,7 +196,7 @@ fn print_and_exit(text: &str) -> eframe::Result {
 
 // PLAN: assumed pdfcraft_ui_egui::settings::{resolution() -> &'static craft::settings::Resolved (the portable_dir() resolution), open() -> Store, dictionary_dir() -> Option<PathBuf>} (pdf-shell-w9).
 /// The preferences folder (`app.ron`, docs/development.md), as the settings resolution chose it:
-/// `PdfCraftData` beside the executable in portable mode (#157), else the platform's folder.
+/// `AtlasPDFData` beside the executable in portable mode (#157), else the platform's folder.
 fn settings_dir() -> Option<std::path::PathBuf> {
     pdfcraft_ui_egui::settings::resolution().dir.clone()
 }
@@ -209,7 +218,7 @@ fn migrate_legacy_folders() {
     // Recovery lives in the settings folder except on Windows, where it is under %LOCALAPPDATA%.
     if cfg!(windows) {
         let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-        moves.push((local.as_ref().map(|d| d.join("PrintCraft")), local.map(|d| d.join("PdfCraft"))));
+        moves.push((local.as_ref().map(|d| d.join("PrintCraft")), local.map(|d| d.join(pdfcraft_atlas::brand::DATA_NAME))));
     }
     for (old, new) in moves {
         let (Some(old), Some(new)) = (old, new) else { continue };
@@ -264,13 +273,7 @@ fn main() -> eframe::Result {
     // aws-lc detects the CPU's features here, where it used to before `main` (`init_crypto`).
     pdfcraft_engine::sign::init_crypto();
     let Some(raw_args) = prepare_launch() else { return Ok(()) };
-    // Windows: the update helper is a copy of this program started with `--finish-update`.
-    #[cfg(windows)]
-    if !is_nightly()
-        && let Some(result) = craft_update::self_update::finish(&pdfcraft_ui_egui::UPDATE_APP, &raw_args)
-    {
-        std::process::exit(i32::from(result.is_err()));
-    }
+    // Atlas fork: no craft-update helper; Atlas updates through `atlas_install` (Velopack).
     // First, so the panic hook and every start-up warning are recorded.
     let logger = craft::platform::logs::install(craft::platform::logs::LogNames::new("pdfcraft"));
     if let Some(value) = pdfcraft_platform::crypto_env::dropped() {
@@ -294,6 +297,9 @@ fn main() -> eframe::Result {
             let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("pdfcraft: {report}\n"));
         }
     }));
+    // Atlas fork: Setup's install, update and uninstall hooks are answered here, and exit.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    atlas_install::startup();
     let mut startup = startup::Arguments::parse_for_profile(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()), is_nightly());
     if startup.version {
         return print_and_exit(&format!("pdfcraft {}", pdfcraft_engine::build_info::version()));
@@ -323,7 +329,7 @@ fn main() -> eframe::Result {
     } else if portable() {
         settings_dir()
     } else {
-        eframe::storage_dir("PdfCraft")
+        eframe::storage_dir(pdfcraft_atlas::brand::DATA_NAME) // Atlas fork: Atlas PDF's data folder.
     };
     if let (Some(logger), Some(dir)) = (logger, data_dir) {
         match logger.attach_dir(&dir.join("logs")) {
@@ -444,6 +450,9 @@ fn main() -> eframe::Result {
         other => other,
     };
     nightly_session::finish_once(&nightly_watch, started.get());
+    // Atlas fork: a downloaded update installs once the window has closed.
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    atlas_install::install_on_exit();
     final_result
 }
 
@@ -524,7 +533,7 @@ fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::Nativ
         .with_inner_size([1440.0, 920.0])
         .with_min_inner_size(pdfcraft_ui_egui::MIN_WINDOW_SIZE)
         .with_drag_and_drop(true)
-        // Wayland app id: matches packaging/linux/ai.storyteller.pdfcraft.desktop (or .nightly).
+        // Wayland app id. Atlas fork: matches the AppImage's launcher entry (pdfcraft_atlas::desktop_entry).
         .with_app_id(app_id());
     // eframe replaces ICON_BIG with a system-sized icon on its first active frame.
     // An explicitly empty icon disables that setter (None selects eframe's default).
@@ -717,7 +726,11 @@ fn app_creator<'a>(
             }));
             set_taskbar_icon(window);
         }
-        app.set_startup_update_check(!is_nightly());
+        // Atlas fork: Help ▸ Check for updates asks Atlas PDF's releases; copies installed by Setup,
+        // and the AppImage, update themselves.
+        app.update_source = Some(std::sync::Arc::new(updates::latest_release));
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        atlas_install::attach(&mut app);
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
         app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));
@@ -1083,7 +1096,7 @@ mod nightly_bootstrap_tests {
     fn stable_defaults_and_nightly_version_line() {
         assert!(!is_nightly());
         assert_eq!(app_id(), APP_ID);
-        assert_eq!(app_title(), "PdfCraft");
+        assert_eq!(app_title(), pdfcraft_atlas::brand::APP_NAME);
         assert_eq!(app_icon_png(), APP_ICON_PNG);
         assert!(!built_version().is_empty());
         assert_eq!(nightly_version_line(), format!("PdfCraft {} (nightly-v1)", built_version()));

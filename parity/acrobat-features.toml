@@ -1808,13 +1808,8 @@ milestone = "M3"
 status = "partial"
 commands = ["help.check_updates"]
 tools = []
-<<<<<<< HEAD
-evidence = ["crates/ui-egui/tests/it/updates.rs::a_newer_release_is_offered_for_download", "crates/ui-egui/tests/it/updates.rs::an_up_to_date_or_failed_check_says_so", "crates/ui-egui/tests/it/updates.rs::nothing_is_asked_until_the_user_checks", "apps/pdfcraft/src/updates.rs::answers_are_read_and_only_our_release_pages_are_offered"]
-notes = "Atlas fork: asks Atlas PDF's GitHub Releases on request and offers the release page; copies installed by Atlas PDF's Setup also check at start and update in place through Velopack. Upstream's craft-update is left out because it updates to PdfCraft's releases"
-=======
-evidence = ["crates/ui-egui/tests/it/updates.rs::a_newer_release_is_offered_for_download", "crates/ui-egui/tests/it/updates.rs::the_preference_keeps_the_check_at_start_from_reaching_the_network", "crates/ui-egui/tests/it/updates.rs::settings_from_the_old_opt_in_leave_the_check_at_start_on"]
-notes = "asks GitHub Releases through craft-update at start (desktop app only) and on request, offers the release page, and updates and restarts in place where the install type allows it; an install waits while documents are unsaved; Preferences ▸ Check for updates when PdfCraft starts (update_check_at_start, on by default) turns the check at start off, leaving only the request from the Help menu; turning it on takes effect at the next start"
->>>>>>> v0.23.2
+evidence = ["crates/ui-egui/tests/it/updates.rs::a_newer_release_is_offered_for_download", "crates/ui-egui/tests/it/updates.rs::an_up_to_date_or_failed_check_says_so", "crates/ui-egui/tests/it/updates.rs::a_copy_without_an_updater_asks_only_when_the_user_checks", "crates/ui-egui/tests/it/updates.rs::the_preference_keeps_an_installed_copys_check_at_start_from_reaching_the_network", "crates/ui-egui/tests/it/updates.rs::restart_now_with_unsaved_changes_asks_first_and_cancel_keeps_the_app", "apps/pdfcraft/src/updates.rs::answers_are_read_and_only_our_release_pages_are_offered"]
+notes = "Atlas fork: asks Atlas PDF's GitHub Releases on request and offers the release page; copies installed by Atlas PDF's Setup (and the AppImage) also check at start, download in the background and install at close or on Restart now through Velopack, asking about unsaved documents first; Preferences ▸ Check for updates when the app starts (update_check_at_start, on by default) turns the check at start off. Upstream's craft-update is left out because it updates to PdfCraft's releases"
 
 [[feature]]
 id = "view.single-key-accelerators"

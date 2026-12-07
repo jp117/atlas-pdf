@@ -2,7 +2,7 @@ use super::state::{DocumentCopyJob, LeftPanel, LinkOrigin, Mode, PasswordPrompt,
 #[cfg(not(target_arch = "wasm32"))]
 use super::state::{OpenOutcome, OpenRequest, PendingRemoteLink};
 #[cfg(not(target_arch = "wasm32"))]
-use super::{APP_INFO, PendingDestination, PendingOpen, UPDATE_APP, open_worker, recovery};
+use super::{APP_INFO, PendingDestination, PendingOpen, open_worker, recovery};
 use super::{
     CommentClip, DocId, DocView, PdfCraftApp, PrintDraft, PropsTab, RedactPrefs, RedactSearchDraft, Session, a11y_ui, actions_ui, canvas, chrome,
     combine_ui, comments, content_ui, dialogs, edit_text_ui, export_ui, fill_sign, i18n, measure_ui, object_ui, ocr_ui, ocr_verify, panes, persist,
@@ -48,9 +48,10 @@ pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
 pub(crate) use files::same_file;
 pub(crate) use prefs::{MAX_AUTHOR_CHARS, date_text_for_pdf};
 
-/// Where the update check asks for the newest release, in place of GitHub (tests).
+/// Where the update check asks for the newest release. Atlas fork: Atlas PDF's own source
+/// (`atlas::updates`), in place of craft-update's, which installs PdfCraft's releases.
 #[cfg(not(target_arch = "wasm32"))]
-pub type UpdateSource = craft::update::updater::CheckSource;
+pub type UpdateSource = crate::updates::UpdateSource;
 
 /// The services [`PdfCraftApp::with_host`] builds the app over: the real ones from
 /// [`AppServices::system`], or a test's (`Wake::none()`, an inline watch).
@@ -59,7 +60,7 @@ pub struct AppServices {
     clipboard: Clipboard,
     recovery_dir: Option<PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
-    updater: craft::update::updater::Updater,
+    update_source: Option<UpdateSource>,
     intake: FileIntake,
     #[cfg(not(target_arch = "wasm32"))]
     watch: craft::platform::watch::FileWatch<DocId>,
@@ -67,7 +68,7 @@ pub struct AppServices {
 
 impl AppServices {
     /// `wake` asks for a frame; `recovery_dir` is where autosaves go (`None`: autosave off);
-    /// `update_source` answers the update check in place of GitHub (`None`: GitHub); `intake`
+    /// `update_source` answers Help ▸ Check for updates (`None`: the releases page opens); `intake`
     /// holds the files to open; `watch` reports changes to open documents' files.
     pub fn new(
         wake: Wake,
@@ -77,32 +78,16 @@ impl AppServices {
         intake: FileIntake,
         #[cfg(not(target_arch = "wasm32"))] watch: craft::platform::watch::FileWatch<DocId>,
     ) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        let updater = {
-            let updater = craft::update::updater::Updater::new(&UPDATE_APP, pdfcraft_engine::build_info::version().to_string());
-            match update_source {
-                Some(source) => updater.with_source(source),
-                None => updater,
-            }
-        };
         Self {
             wake,
             clipboard,
             recovery_dir,
             #[cfg(not(target_arch = "wasm32"))]
-            updater,
+            update_source,
             intake,
             #[cfg(not(target_arch = "wasm32"))]
             watch: reload::document_watch(watch),
         }
-    }
-
-    /// These services with `updater` in place of the one over the update source: an updater
-    /// whose update has already installed (craft-update's `Updater::ready_for_tests`).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn with_updater(mut self, updater: craft::update::updater::Updater) -> Self {
-        self.updater = updater;
-        self
     }
 
     /// The desktop's or the browser's own services, waking `ctx`, reading the files to open from
@@ -147,7 +132,8 @@ impl PdfCraftApp {
         let mark = if dirty { " •" } else { "" };
         let titled = |name: Option<String>| {
             name.or_else(|| self.combine_showing().then(|| tl!("Combine files").to_owned()))
-                .map_or_else(|| "PdfCraft".to_owned(), |name| format!("{name}{mark} — PdfCraft"))
+                // Atlas fork: the brand's name.
+                .map_or_else(|| pdfcraft_atlas::brand::APP_NAME.to_owned(), |name| format!("{name}{mark} — {}", pdfcraft_atlas::brand::APP_NAME))
         };
         let title = titled(front.and_then(|i| crate::canvas::tab_label(self, i)));
         // The web page's title is what an embedding host reads to tell which file opened, so it
@@ -225,7 +211,7 @@ impl PdfCraftApp {
             clipboard,
             recovery_dir,
             #[cfg(not(target_arch = "wasm32"))]
-            updater,
+            update_source,
             intake,
             #[cfg(not(target_arch = "wasm32"))]
             watch,
@@ -353,8 +339,9 @@ impl PdfCraftApp {
             fill_text_border_shape: pdfcraft_engine::BorderShape::Rectangle,
             fill_text_default: fill_sign::TextBorder::NONE,
             #[cfg(not(target_arch = "wasm32"))]
-            updater,
-            startup_check: false,
+            update_source,
+            #[cfg(not(target_arch = "wasm32"))]
+            atlas: Default::default(),
             printer_source: None,
             options_source: None,
             default_paper_source: None,
@@ -733,12 +720,9 @@ impl eframe::App for PdfCraftApp {
         self.save_settings();
     }
 
-    /// Starts an update that waits for the exit. On macOS the process ends before the app is dropped.
+    /// Runs the host's cleanup. Atlas fork: no craft-update install here; the desktop app hands a
+    /// downloaded update to its installer once the event loop has ended (`atlas_install`).
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if !crate::settings::is_nightly() {
-            self.updater.start_pending_update();
-        }
         if let Some(at_exit) = self.at_exit.take() {
             at_exit();
         }

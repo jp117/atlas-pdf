@@ -27,14 +27,15 @@ pub(crate) fn info() -> AppInfo {
     AppInfo { id: "pdfcraft", name: "PdfCraft", version: "test" }
 }
 
-/// The services a test gives the app: no wake-ups, no autosave folder, the real GitHub check source,
-/// a fresh file intake and an inline watch.
+/// The services a test gives the app: no wake-ups, no autosave folder, no update source, a fresh
+/// file intake and an inline watch.
 pub(crate) fn services() -> AppServices {
     services_asking(None)
 }
 
-/// `services()` whose update check asks `update_source` in place of GitHub.
-pub(crate) fn services_asking(update_source: Option<craft::update::updater::CheckSource>) -> AppServices {
+/// `services()` whose update check asks `update_source`. Atlas fork: Atlas PDF's release source,
+/// not craft-update's.
+pub(crate) fn services_asking(update_source: Option<pdfcraft_ui_egui::UpdateSource>) -> AppServices {
     AppServices::new(
         Wake::none(),
         craft::platform::clipboard::Clipboard::new(craft::platform::clipboard::SystemClipboard::new()),

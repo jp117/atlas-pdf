@@ -255,12 +255,16 @@ pub struct PdfCraftSettings {
     pub session: Session,
 }
 
+// Atlas fork: Atlas PDF's folders (`AtlasPDF`, `atlaspdf` on XDG desktops) and portable names
+// (`AtlasPDF.portable`, `AtlasPDFData`), so it never shares settings with an installed or portable
+// PdfCraft. `ATLASPDF_CONFIG_DIR` overrides the folder.
 impl Settings for PdfCraftSettings {
-    const APP_ID: &'static str = "pdfcraft";
-    const FOLDER_NAME: &'static str = "PdfCraft";
+    const APP_ID: &'static str = pdfcraft_atlas::brand::DATA_NAME_LOWER;
+    const FOLDER_NAME: &'static str =
+        if cfg!(all(unix, not(target_os = "macos"))) { pdfcraft_atlas::brand::DATA_NAME_LOWER } else { pdfcraft_atlas::brand::DATA_NAME };
     const SCHEMA_VERSION: u32 = 1;
-    const PORTABLE_MARKERS: &'static [&'static str] = &["portable.txt", "PdfCraft.portable"];
-    const PORTABLE_DIR: &'static str = "PdfCraftData";
+    const PORTABLE_MARKERS: &'static [&'static str] = &["portable.txt", "AtlasPDF.portable"];
+    const PORTABLE_DIR: &'static str = "AtlasPDFData";
 }
 
 /// The settings store the app reads its preferences from and writes them to.
@@ -367,10 +371,10 @@ fn legacy_folders(resolved: &craft::settings::Resolved) -> Vec<PathBuf> {
             .filter(|d| !d.is_empty())
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-        folders.extend(config.map(|c| c.join("pdfcraft")));
+        folders.extend(config.map(|c| c.join(pdfcraft_atlas::brand::DATA_NAME_LOWER)));
     }
-    folders.extend(eframe::storage_dir("PdfCraft"));
-    folders.extend(eframe::storage_dir("PrintCraft"));
+    // Atlas fork: Atlas PDF's own last releases' folders, never PdfCraft's or PrintCraft's.
+    folders.extend(eframe::storage_dir(pdfcraft_atlas::brand::DATA_NAME));
     folders
 }
 
@@ -397,6 +401,39 @@ fn legacy_search_respects_the_selected_profile() {
     }
     assert!(resolve(Rule::Isolated("PDFCRAFT_CONFIG_DIR".into()), None).is_empty());
     assert_eq!(resolve(Rule::Platform, Some(profile.clone())).first(), Some(&profile));
+}
+
+/// Atlas fork: the preferences are Atlas PDF's own, never an installed PdfCraft's: its folder
+/// (`~/.config/atlaspdf` on XDG desktops), its variable, and its portable marker and folder.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn preferences_are_atlas_pdfs_own() {
+    use craft::settings::paths::{Portable, Probe, resolve_named};
+    use craft::settings::{Location, Rule};
+    let exe = std::env::temp_dir().join(format!("atlaspdf-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&exe);
+    std::fs::create_dir_all(&exe).unwrap();
+    let config = exe.join("config");
+    let portable = Portable { markers: PdfCraftSettings::PORTABLE_MARKERS, dir: PdfCraftSettings::PORTABLE_DIR };
+    let resolve = |env: &'static str| {
+        let elsewhere = exe.join("elsewhere");
+        let probe = Probe {
+            env: Box::new(move |name| (name == env).then(|| elsewhere.clone().into_os_string())),
+            exe_dir: Some(exe.clone()),
+            platform_config_dir: Some(config.clone()),
+        };
+        resolve_named(PdfCraftSettings::APP_ID, PdfCraftSettings::FOLDER_NAME, &portable, &Location::Auto, &probe)
+    };
+    let own = config.join(if cfg!(all(unix, not(target_os = "macos"))) { "atlaspdf" } else { "AtlasPDF" });
+    // PdfCraft's variable and portable marker leave Atlas PDF's folder where it is.
+    std::fs::write(exe.join("PdfCraft.portable"), b"").unwrap();
+    let resolved = resolve("PDFCRAFT_CONFIG_DIR");
+    assert_eq!((resolved.dir, resolved.rule), (Some(own), Rule::Platform));
+    assert_eq!(resolve("ATLASPDF_CONFIG_DIR").dir, Some(exe.join("elsewhere")));
+    std::fs::write(exe.join("AtlasPDF.portable"), b"").unwrap();
+    let resolved = resolve("PDFCRAFT_CONFIG_DIR");
+    assert_eq!((resolved.dir, resolved.rule), (Some(exe.join("AtlasPDFData")), Rule::Portable));
+    let _ = std::fs::remove_dir_all(&exe);
 }
 
 /// The `app.ron` of each folder, a PdfCraft entry then a PrintCraft entry, in folder order.
