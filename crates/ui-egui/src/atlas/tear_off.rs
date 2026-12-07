@@ -26,7 +26,7 @@
 //! pointer goes. Screen positions are in physical pixels, the one unit every monitor shares.
 
 use crate::PdfCraftApp;
-use crate::windows::{MAX_WINDOWS, TAB_GRIP, TabDrag, WindowGeometry, WindowId, WindowOp};
+use crate::windows::{MAX_WINDOWS, TAB_GRIP, WindowGeometry, WindowId, WindowOp};
 use egui::{Pos2, Rect, Vec2, ViewportCommand, vec2};
 use pdfcraft_engine::DocId;
 
@@ -61,6 +61,8 @@ pub(crate) struct TornTab {
     pub hidden: bool,
     /// Where the window goes while it is drawn inside the main one (tests).
     pub embedded_pos: Option<Pos2>,
+    /// Escape was pressed in the source window (its strip takes the key from the framework).
+    pub escape: bool,
 }
 
 /// A tab is being carried (or is about to be).
@@ -83,7 +85,7 @@ pub(crate) fn begin(app: &mut PdfCraftApp, ctx: &egui::Context, doc: DocId, from
         return true;
     }
     let source = app.current_window();
-    let Some(g) = app.window_geometry.get(&source).filter(|g| g.known && g.placed) else { return false };
+    let Some(g) = app.windows.geometry.get(&source).filter(|g| g.known && g.placed) else { return false };
     // Inside its window the tab's drop still means what it did (split view's right half, a new
     // window where it is let go): the window comes along only once the pointer leaves.
     if g.rect.contains(g.origin + local.to_vec2()) || app.window_count() >= MAX_WINDOWS || !app.can_detach(from) {
@@ -95,8 +97,19 @@ pub(crate) fn begin(app: &mut PdfCraftApp, ctx: &egui::Context, doc: DocId, from
         _ => DEFAULT_HOLD,
     };
     let from_maximized = g.maximized.then(|| g.screen_rect());
-    app.atlas.tear_off =
-        Some(TornTab { doc, source, index: from, window: None, asked: false, hold, pointer, from_maximized, hidden: false, embedded_pos: None });
+    app.atlas.tear_off = Some(TornTab {
+        doc,
+        source,
+        index: from,
+        window: None,
+        asked: false,
+        hold,
+        pointer,
+        from_maximized,
+        hidden: false,
+        embedded_pos: None,
+        escape: false,
+    });
     ctx.request_repaint();
     true
 }
@@ -106,7 +119,7 @@ pub(crate) fn begin(app: &mut PdfCraftApp, ctx: &egui::Context, doc: DocId, from
 /// one opens maximized, except while it carries the tab (it is maximized when the tab is
 /// dropped). Returns where to open it instead, so that it is maximized on the monitor under `at`.
 pub(crate) fn opening(app: &mut PdfCraftApp, id: WindowId, from: WindowId, at: Option<Pos2>, size: Vec2, pos: Option<Pos2>) -> Option<Pos2> {
-    let Some(source) = app.window_geometry.get(&from).filter(|g| g.maximized).cloned() else { return pos };
+    let Some(source) = app.windows.geometry.get(&from).filter(|g| g.maximized).cloned() else { return pos };
     if carrying(app) {
         return pos;
     }
@@ -144,7 +157,8 @@ pub(crate) fn embedded_pos(app: &PdfCraftApp, id: WindowId) -> Option<Pos2> {
 /// the newest (windows may overlap).
 pub(crate) fn strip_under(app: &PdfCraftApp, screen: Pos2, except: WindowId) -> Option<(WindowId, usize)> {
     let mut found: Vec<(bool, WindowId, usize)> = app
-        .window_geometry
+        .windows
+        .geometry
         .iter()
         .filter(|(id, g)| **id != except && g.known && app.has_window(**id) && g.screen_rect().contains(screen))
         .filter_map(|(id, g)| {
@@ -162,13 +176,18 @@ pub(crate) fn strip_under(app: &PdfCraftApp, screen: Pos2, except: WindowId) -> 
 pub(crate) fn follow(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let Some(mut torn) = app.atlas.tear_off.take() else { return };
     if !app.has_window(torn.source) {
-        app.tab_drag = None;
+        app.windows.carry_target = None;
         return;
     }
-    let (pos, down, escape) =
-        ctx.input_for(torn.source.viewport(), |i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.key_pressed(egui::Key::Escape)));
+    // Escape is read from the source window's raw input: whatever has the keyboard there may have
+    // taken the key already this pass.
+    let pressed = |i: &egui::InputState| {
+        i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, repeat: false, .. }))
+    };
+    let (pos, down, key) = ctx.input_for(torn.source.viewport(), |i| (i.pointer.latest_pos(), i.pointer.primary_down(), pressed(i)));
+    let escape = key || std::mem::take(&mut torn.escape);
     if let Some(p) = pos
-        && let Some(g) = app.window_geometry.get(&torn.source).filter(|g| g.known)
+        && let Some(g) = app.windows.geometry.get(&torn.source).filter(|g| g.known)
     {
         torn.pointer = (g.origin + p.to_vec2()) * g.ppp;
     }
@@ -176,7 +195,7 @@ pub(crate) fn follow(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let Some(window) = torn.window.or_else(|| app.window_of_doc(torn.doc).filter(|w| *w != torn.source)) else {
         if torn.asked || escape {
             // The window wasn't opened (too many, say), or the drag was cancelled before it was.
-            app.tab_drag = None;
+            app.windows.carry_target = None;
             return;
         }
         app.queue_window_op(WindowOp::MoveTab { doc: torn.doc, from: torn.source, to: None, at: Some(torn.pointer) });
@@ -185,39 +204,32 @@ pub(crate) fn follow(app: &mut PdfCraftApp, ctx: &egui::Context) {
             app.atlas.tear_off = Some(torn);
         } else {
             // Released in the frame it left: it stays where it opens.
-            app.tab_drag = None;
+            app.windows.carry_target = None;
         }
         return;
     };
     torn.window = Some(window);
     if app.window_of_doc(torn.doc) != Some(window) {
         // The tab closed, or went elsewhere, under the drag.
-        app.tab_drag = None;
+        app.windows.carry_target = None;
         return;
     }
     // The carried window has the pointer itself: the source lost it (another app took it, say),
     // so the button is as good as up.
     let lost = ctx.input_for(window.viewport(), |i| i.pointer.any_pressed() || i.pointer.any_released());
     if escape {
-        app.tab_drag = None;
+        app.windows.carry_target = None;
         app.queue_window_op(WindowOp::MoveTab { doc: torn.doc, from: window, to: Some((torn.source, Some(torn.index))), at: None });
         return;
     }
     let target = strip_under(app, torn.pointer, window);
     if !down || lost {
-        app.tab_drag = None;
+        app.windows.carry_target = None;
         drop_carried(app, ctx, &torn, window, target, embedded);
         return;
     }
     // Over a strip: the strip marks where the tab lands, and the window keeps out of the way.
-    app.tab_drag = target.map(|(to, index)| TabDrag {
-        doc: torn.doc,
-        from: window,
-        pointer: torn.pointer,
-        over: Some((to, Some(index))),
-        outside: true,
-        cancelled: false,
-    });
+    app.windows.carry_target = target;
     if !embedded && target.is_some() != torn.hidden {
         torn.hidden = target.is_some();
         ctx.send_viewport_cmd_to(window.viewport(), ViewportCommand::Visible(!torn.hidden));
@@ -230,7 +242,7 @@ pub(crate) fn follow(app: &mut PdfCraftApp, ctx: &egui::Context) {
 /// Put the carried window where the pointer holds its tab.
 fn move_carried(app: &PdfCraftApp, ctx: &egui::Context, torn: &mut TornTab, window: WindowId, embedded: bool) {
     // Until the window has been drawn it is where it was opened, under the pointer.
-    let Some(g) = app.window_geometry.get(&window).filter(|g| g.known && g.placed) else { return };
+    let Some(g) = app.windows.geometry.get(&window).filter(|g| g.known && g.placed) else { return };
     let ppp = if g.ppp > 0.0 { g.ppp } else { 1.0 };
     // Where the tab's hold point is now, on screen, in the window's points.
     let held = match g.tabs.iter().find(|(d, _)| *d == torn.doc) {
@@ -257,7 +269,7 @@ fn drop_carried(app: &mut PdfCraftApp, ctx: &egui::Context, torn: &TornTab, wind
         app.queue_window_op(WindowOp::MoveTab { doc: torn.doc, from: window, to: Some((to, Some(index))), at: None });
         return;
     }
-    app.focused_window = window;
+    app.windows.focused = window;
     if embedded {
         return;
     }
@@ -267,14 +279,14 @@ fn drop_carried(app: &mut PdfCraftApp, ctx: &egui::Context, torn: &TornTab, wind
     }
     ctx.send_viewport_cmd_to(viewport, ViewportCommand::Focus);
     if let Some(source) = torn.from_maximized {
-        if let Some(g) = app.window_geometry.get(&window).filter(|g| g.known && g.placed && g.ppp > 0.0) {
+        if let Some(g) = app.windows.geometry.get(&window).filter(|g| g.known && g.placed && g.ppp > 0.0) {
             let shift = onto_pointer_monitor(g.screen_rect(), source, torn.pointer) / g.ppp;
             if shift != Vec2::ZERO && shift.is_finite() {
                 ctx.send_viewport_cmd_to(viewport, ViewportCommand::OuterPosition(g.origin - g.frame + shift));
             }
         }
         ctx.send_viewport_cmd_to(viewport, ViewportCommand::Maximized(true));
-    } else if let Some(g) = app.window_geometry.get(&window)
+    } else if let Some(g) = app.windows.geometry.get(&window)
         && let Some(size) = fit_to_monitor(g.rect.size(), g.monitor)
     {
         ctx.send_viewport_cmd_to(viewport, ViewportCommand::InnerSize(size));

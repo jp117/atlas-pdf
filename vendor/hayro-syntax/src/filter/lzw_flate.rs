@@ -1732,6 +1732,7 @@ mod tests {
                         bits_per_component,
                         columns,
                         early_change: false,
+                        control: None,
                     };
                     let row_len = params.row_length_in_bytes();
                     let bpp = (usize::from(colors) * usize::from(bits_per_component)).div_ceil(8);
@@ -1763,6 +1764,7 @@ mod tests {
             bits_per_component: 4,
             columns: 3,
             early_change: false,
+            control: None,
         };
         // 36 bits a row: five bytes, the last one half a pixel. Sub adds the byte two to the left.
         let data = [
@@ -1782,6 +1784,7 @@ mod tests {
                 bits_per_component: 8,
                 columns: 5,
                 early_change: false,
+                control: None,
             };
             let row_len = 5 * usize::from(colors);
             let data = noise(3 * row_len + 2, u32::from(colors));
@@ -1803,6 +1806,7 @@ mod tests {
             bits_per_component: 8,
             columns: 4,
             early_change: false,
+            control: None,
         };
         assert_eq!(apply_predictor(vec![2, 1, 2, 3], &params).unwrap(), Vec::<u8>::new());
         assert_eq!(apply_predictor(Vec::new(), &params).unwrap(), Vec::<u8>::new());

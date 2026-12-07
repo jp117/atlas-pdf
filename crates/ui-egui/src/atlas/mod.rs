@@ -1,11 +1,45 @@
-//! Atlas fork: the interface for Atlas Switch's takeoff workflow.
+//! Atlas fork: what Atlas PDF adds to the window.
 //!
-//! Everything Atlas adds to the window lives here, reached from a handful of one-line hooks in
-//! the upstream files (`state.rs`, `canvas.rs`, `chrome.rs`, `menus.rs`, `editing.rs`,
-//! `panels/right.rs`, `panels/pages.rs`, `app.rs`, `app/control.rs`, `app/keys.rs`), so the fork merges cleanly. Strings are plain English on purpose: `tl!` literals would have to be
-//! added to every upstream translation catalogue.
+//! Everything Atlas adds lives here, reached from a handful of one-line hooks in the upstream
+//! files, so the fork merges cleanly. Strings are plain English on purpose: `tl!` literals would
+//! have to be added to every upstream translation catalogue.
+//!
+//! The takeoff comes in through these hooks:
+//! - `state.rs`: `QuickTool::Takeoff` and `RightPanel::Takeoff`;
+//! - `canvas.rs` and `canvas/page_tools.rs`: the marks the tool picks from, and the tool itself;
+//! - `commands/catalog.rs` and `commands.rs`: the Atlas menu's commands, with the 1, 2 and 3 keys;
+//! - `menus.rs`: the Atlas menu;
+//! - `chrome/mode_bar.rs`: the menu bar's room beside the mode bar, so the extra title folds into "…";
+//! - `hotbar.rs`: the three box buttons under the floating toolbar's tools;
+//! - `panels/side_panels.rs` and `panels/right.rs`: the Takeoff panel in the dock;
+//! - `app/control.rs` and `control/host.rs`: the control channel's names;
+//! - `editing.rs`: a new box stays unselected.
+//!
+//! The Layers panel comes in through `panels/layers.rs`, whose body it replaces (`layers_panel`).
+//!
+//! The printer rules (`print_routing`, `print_rules_ui`, `printer_papers`) come in through the Print
+//! dialog's pass (`workflows/print_ui/dialog.rs`), its rows (`print_ui/body.rs`), its draft
+//! (`print_ui/draft.rs`), the print tasks (`workflows/print_ui.rs`), the saved settings
+//! (`app/settings.rs`, `app/prefs.rs`) and the Preferences pages (`dialogs/preferences.rs`).
+//!
+//! Document tabs across several windows (`windows`, with the tear-off in `tear_off`) come in
+//! through `lib.rs` (the app's `windows` field and the re-exports), `app.rs` (each window's pass
+//! after the main window's, the raw input and control channel in the focused window),
+//! `chrome.rs` (each window's shell key), `chrome/doc_tabs.rs` (the strip's tear-off, drops from
+//! other windows and the tab menu's window rows), `commands.rs` and `menus.rs` (the Window
+//! menu), `editing/close.rs` (quitting and closing a window ask about every window),
+//! `app/files.rs` and `app/picks.rs` (a file picked from a window opens there), `app/reload.rs`,
+//! `persist/last_session.rs` and `persist/recovery.rs` (every window's documents), `app/prefs.rs`
+//! (the reading colours), `notices.rs` (job progress in the main window),
+//! `workflows/combine_ui/session.rs` (Combine files in the main window), `dialogs/rename_ui.rs`
+//! and `control/host.rs` (the window list).
+//!
+//! Page thumbnails dragged from one window's Pages panel into another window's document
+//! (`page_drop`) come in through `panels/pages.rs` (the panel's target, and its body for the
+//! windows drawn inside the main one, with `panels.rs`) and `canvas.rs` (the page view's target).
 
 mod layers_panel;
+mod menu_room;
 pub(crate) mod page_drop;
 pub(crate) mod print_routing;
 pub(crate) mod print_rules_ui;
@@ -15,34 +49,49 @@ mod takeoff_tool;
 pub(crate) mod tear_off;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod updates;
+pub mod windows;
 
-use crate::windows::WindowId;
-use crate::{PdfCraftApp, QuickTool};
-use pdfcraft_atlas::takeoff::{Listing, MarkText, Status};
+use craft::behavior::IconId;
+use craft::keymap::{Key, Mods};
+use craft::menu::{Chord, Item, Menu, Node};
+use craft::ui::buttons::IconButton;
+use craft::ui::canvas::OpacityDigit;
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::display::Divider;
+use craft::ui::primitives::IconSpec;
+use craft::ui::runtime::commands::{CommandDef, CommandKind, CommandRef, CommandSet as _, CommandState, FirePhase, FireSource, Fired, Scope};
+use craft::ui::runtime::env::Env;
+use craft::ui::style::DataColor;
+use pdfcraft_atlas::takeoff::{Listing, Mark, MarkText, Status};
 use pdfcraft_engine::{DocId, Document, Edit};
 
-pub(crate) use layers_panel::{apply as apply_layers, show as layers_panel};
-pub(crate) use takeoff_panel::side_panel as takeoff_side_panel;
-pub(crate) use takeoff_tool::{TakeoffInput, page};
+use crate::{PdfCraftApp, QuickTool, RightPanel};
+
+pub(crate) use layers_panel::show as layers_panel;
+pub(crate) use menu_room::menu_room;
+pub(crate) use takeoff_panel::show as takeoff_panel;
+pub(crate) use takeoff_tool::TakeoffTool;
 
 /// Atlas's per-window state.
 #[derive(Default)]
 pub(crate) struct AtlasState {
-    /// The takeoff box being dragged.
-    drag: Option<takeoff_tool::Drag>,
     /// The active document's marks, for its edit generation.
     listing: Option<(DocId, u64, Result<Listing, String>)>,
     /// The Takeoff panel's filters and editor.
     panel: takeoff_panel::PanelState,
-    /// Following the printer rules in the Print dialog.
+    /// The Layers panel's search, grouping and open groups, per document.
+    layers: std::collections::HashMap<DocId, layers_panel::ViewState>,
+    /// The printer rules the Print dialog follows, and Preferences edits.
     pub(crate) print: print_routing::PrintRulesState,
-    /// Updating an installed copy.
+    /// The update check, and an installed copy's updater.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) updates: updates::UpdateState,
-    /// A tab torn off its strip, carried in its own window while the button is held.
+    /// The tab carried in a window of its own while the button is held.
     pub(crate) tear_off: Option<tear_off::TornTab>,
-    /// Windows that open maximized when they first show (`tear_off::opening`).
-    pub(crate) maximize: Vec<WindowId>,
+    /// Windows that open maximized, taken from a maximized window.
+    pub(crate) maximize: Vec<windows::WindowId>,
+    /// Pages let go over another window this frame, copied there once every window has drawn.
+    pub(crate) page_drop: Option<page_drop::PageDrop>,
 }
 
 impl AtlasState {
@@ -56,38 +105,31 @@ impl AtlasState {
     }
 }
 
+/// The marks a takeoff tool picks from on `doc`'s pages: none unless `tool` is a takeoff tool, so
+/// no other tool reads them.
+pub(crate) fn tool_marks<'a>(state: &'a mut AtlasState, id: DocId, doc: &Document, tool: QuickTool) -> &'a [Mark] {
+    if !matches!(tool, QuickTool::Takeoff(_)) {
+        return &[];
+    }
+    state.listing(id, doc).map(|l| l.marks.as_slice()).unwrap_or_default()
+}
+
 /// The control channel's name for a takeoff tool.
 pub(crate) fn tool_name(status: Status) -> String {
     format!("takeoff-{}", status.pdf_name().to_ascii_lowercase())
 }
 
-fn digit(status: Status) -> egui::Key {
-    match status {
-        Status::Included => egui::Key::Num1,
-        Status::IncludedWithComments => egui::Key::Num2,
-        Status::Excluded => egui::Key::Num3,
-    }
+/// The takeoff tool a control-channel name picks (`takeoff-included`, …).
+pub(crate) fn tool_from_name(name: &str) -> Option<QuickTool> {
+    Status::ALL.into_iter().find(|s| tool_name(*s) == name).map(QuickTool::Takeoff)
 }
 
-/// 1, 2 and 3: with a takeoff mark selected (by any tool), re-mark it with that status;
-/// otherwise pick that takeoff tool. Plain digits, so only when nothing else has the keyboard
-/// (the same rule as the V and H tool keys).
-pub(crate) fn keys(app: &mut PdfCraftApp, i: usize, ctx: &egui::Context) {
-    let Some(view) = app.views.get(i) else { return };
-    // The page keys, as the V and H tool keys read them: none while something is over the pages.
-    let keys = app.page_keys;
-    let free = app.dialog.is_none() && !app.palette_open && !ctx.egui_wants_keyboard_input() && view.forms.focus.is_none() && !keys.over();
-    if !free || !ctx.input(|input| input.modifiers.is_none()) {
-        return;
+fn digit(status: Status) -> Key {
+    match status {
+        Status::Included => Key::Num1,
+        Status::IncludedWithComments => Key::Num2,
+        Status::Excluded => Key::Num3,
     }
-    let Some(status) = Status::ALL.into_iter().find(|s| keys.pressed(ctx, digit(*s))) else { return };
-    if let Some(edit) = restatus_selected(app, i, status) {
-        if let Some(view) = app.views.get_mut(i) {
-            view.pending_edit = Some(edit);
-        }
-        return;
-    }
-    pick_tool(app, status);
 }
 
 /// Pick a takeoff tool and show the Takeoff panel beside the drawing.
@@ -98,30 +140,30 @@ fn pick_tool(app: &mut PdfCraftApp, status: Status) {
 
 /// Show the Takeoff panel in the side panel's place, as the rail's Takeoff button does.
 fn open_panel(app: &mut PdfCraftApp) {
-    if app.right != Some(crate::RightPanel::Takeoff) {
-        app.choose_right_panel(Some(crate::RightPanel::Takeoff));
+    if app.right() != Some(RightPanel::Takeoff) {
+        app.choose_right_panel(Some(RightPanel::Takeoff));
     }
 }
 
-/// The edit that gives the selected takeoff mark `status`, keeping its label and comment.
-fn restatus_selected(app: &mut PdfCraftApp, i: usize, status: Status) -> Option<Edit> {
-    let view = app.views.get(i)?;
-    let (page, index) = view.comments.selected?;
-    let id = view.id;
+/// The edit that gives the active document's selected takeoff mark `status`, keeping its label
+/// and comment. `None` when no takeoff mark is selected or it has that status already.
+fn restatus_selected(app: &mut PdfCraftApp, status: Status) -> Option<Edit> {
+    let (index, id) = app.active_ids()?;
+    let (page, annotation) = app.views.get(index)?.session.comments.primary()?;
     let doc = app.session.get(id)?;
-    let mark = app.atlas.listing(id, doc)?.marks.iter().find(|m| m.page == page && m.index == index)?;
+    let mark = app.atlas.listing(id, doc)?.marks.iter().find(|m| m.page == page && m.index == annotation)?;
     if mark.status == status {
         return None;
     }
     let text = MarkText { status, label: mark.label.clone(), comment: mark.comment.clone() };
-    Some(Edit::UpdateTakeoffMark { page, index, text })
+    Some(Edit::UpdateTakeoffMark { page, index: annotation, text })
 }
 
 /// The Atlas menu's commands: a takeoff tool, the Takeoff panel and the CSV export.
 const PANEL_COMMAND: &str = "atlas.takeoff_panel";
 const EXPORT_COMMAND: &str = "atlas.export_csv";
 
-fn menu_command(status: Status) -> &'static str {
+fn tool_command(status: Status) -> &'static str {
     match status {
         Status::Included => "atlas.takeoff.included",
         Status::IncludedWithComments => "atlas.takeoff.included_with_comments",
@@ -129,85 +171,138 @@ fn menu_command(status: Status) -> &'static str {
     }
 }
 
+fn tool_of_command(id: &str) -> Option<Status> {
+    Status::ALL.into_iter().find(|s| tool_command(*s) == id)
+}
+
 /// Whether `id` is one of the Atlas menu's commands.
 pub(crate) fn is_menu_command(id: &str) -> bool {
-    id == PANEL_COMMAND || id == EXPORT_COMMAND || Status::ALL.into_iter().any(|s| menu_command(s) == id)
+    id == PANEL_COMMAND || id == EXPORT_COMMAND || tool_of_command(id).is_some()
 }
 
-/// The Atlas menu: the takeoff tools, the Takeoff panel and the CSV export. The keys go in the
-/// labels, not as shortcuts: a plain digit as a native menu's key equivalent would take it from
-/// text fields.
-pub(crate) fn menu() -> craft_menu::Menu {
-    use craft_menu::{Item, Node};
-    let mut tools: Vec<Node> = Status::ALL
+/// The Atlas commands for the catalog, each with its default chords: the takeoff tools take the
+/// bare digits 1, 2 and 3, as V and H take theirs. A bare digit is never a native menu's key
+/// equivalent, so a text field keeps it, and the runtime fires it only while nothing types.
+pub(crate) fn command_defs() -> Vec<(CommandDef, Vec<Chord>)> {
+    let mut defs: Vec<(CommandDef, Vec<Chord>)> = Status::ALL
         .into_iter()
-        .map(|status| Item::new(menu_command(status), format!("{} (key {})", status.label(), status.hotkey())).radio(false).into())
+        .map(|status| {
+            let def = CommandDef::new(CommandRef::new(tool_command(status)), status.label(), Scope::app())
+                .with_icon("square")
+                .with_kind(CommandKind::Radio { group: Some("takeoff".into()) });
+            (def, vec![Chord::new(Mods::default(), digit(status))])
+        })
         .collect();
-    tools.push(Node::Separator);
-    tools.push(Item::new(PANEL_COMMAND, "Takeoff panel").into());
-    tools.push(Item::new(EXPORT_COMMAND, "Export takeoff as CSV…").into());
-    craft_menu::Menu::new("Atlas", vec![Node::submenu("Takeoff", tools)])
+    defs.push((CommandDef::new(CommandRef::new(PANEL_COMMAND), "Takeoff panel", Scope::app()).with_icon("list-checks"), Vec::new()));
+    defs.push((CommandDef::new(CommandRef::new(EXPORT_COMMAND), "Export takeoff as CSV…", Scope::app()).with_icon("file-output"), Vec::new()));
+    defs
 }
 
-/// An Atlas menu item's state, or `None` for another menu's command.
-pub(crate) fn menu_state(app: &PdfCraftApp, command: &craft_menu::CommandRef) -> Option<craft_menu::ItemState> {
+/// The framework's canvas opacity key (`OpacityDigit`) that also takes a takeoff tool's digit. The
+/// framework registers those keys for every app, and the first of two commands bound to one key
+/// wins, so the takeoff keys would never fire while it is enabled.
+fn opacity_digit(status: Status) -> OpacityDigit {
+    match status {
+        Status::Included => OpacityDigit::OpacityOne,
+        Status::IncludedWithComments => OpacityDigit::OpacityTwo,
+        Status::Excluded => OpacityDigit::OpacityThree,
+    }
+}
+
+/// The Atlas commands, and the opacity keys they turn off, for their state rows.
+pub(crate) fn commands() -> impl Iterator<Item = CommandRef> {
+    let opacity = Status::ALL.into_iter().map(|s| opacity_digit(s).id());
+    Status::ALL.into_iter().map(tool_command).chain([PANEL_COMMAND, EXPORT_COMMAND]).chain(opacity).map(CommandRef::new)
+}
+
+/// An Atlas command's state, or `None` for another command. The opacity keys the takeoff tools
+/// share are always off: no PdfCraft tool has an opacity to set, and a key whose first command is
+/// off goes on to the next command bound to it.
+pub(crate) fn command_state(app: &PdfCraftApp, command: &CommandRef) -> Option<CommandState> {
     let id = command.id.as_str();
+    if Status::ALL.into_iter().any(|s| opacity_digit(s).id() == id) {
+        return Some(CommandState::new().enabled(false));
+    }
     if !is_menu_command(id) {
         return None;
     }
-    let tool = Status::ALL.into_iter().find(|s| menu_command(*s) == id);
-    Some(craft_menu::ItemState {
-        enabled: id == PANEL_COMMAND || app.active.is_some(),
-        checked: tool.map(|s| app.quick_tool == QuickTool::Takeoff(s)),
+    let has_doc = app.active_ids().is_some();
+    let state = CommandState::new().enabled(id == PANEL_COMMAND || has_doc).hint_alone(true);
+    Some(match tool_of_command(id) {
+        Some(status) => state.checked(app.quick_tool == QuickTool::Takeoff(status)),
+        None => state,
     })
 }
 
-/// Run an Atlas menu command; `false` for another menu's.
-pub(crate) fn run_menu_command(app: &mut PdfCraftApp, command: &craft_menu::CommandRef) -> bool {
-    let id = command.id.as_str();
-    if let Some(status) = Status::ALL.into_iter().find(|s| menu_command(*s) == id) {
-        pick_tool(app, status);
+/// Run an Atlas command; `false` for another command.
+///
+/// A takeoff tool's key with a takeoff mark selected (by any tool) re-marks it with that status;
+/// with none selected, or one that has that status already, it picks the tool. The menu and the
+/// palette always pick the tool.
+pub(crate) fn run_command(app: &mut PdfCraftApp, fired: &Fired) -> bool {
+    let id = fired.command.id.as_str();
+    if !is_menu_command(id) {
+        return false;
+    }
+    if fired.phase != FirePhase::Press {
+        return true;
+    }
+    if let Some(status) = tool_of_command(id) {
+        let edit = if fired.source == FireSource::Key { restatus_selected(app, status) } else { None };
+        match edit {
+            Some(edit) => {
+                if let Some(view) = app.active.and_then(|i| app.views.get_mut(i)) {
+                    view.session.pending_edit = Some(edit);
+                }
+            }
+            None => pick_tool(app, status),
+        }
     } else if id == PANEL_COMMAND {
         open_panel(app);
-    } else if id == EXPORT_COMMAND {
-        takeoff_panel::export_csv(app);
     } else {
-        return false;
+        takeoff_panel::export_csv(app);
     }
     true
 }
 
-/// The takeoff tool a control-channel name picks (`takeoff-included`, …).
-pub(crate) fn tool_from_name(name: &str) -> Option<QuickTool> {
-    Status::ALL.into_iter().find(|s| tool_name(*s) == name).map(QuickTool::Takeoff)
+/// The Atlas menu: the takeoff tools, the Takeoff panel and the CSV export. The tools' digits
+/// show as their shortcuts; a bare digit never becomes a native menu's key equivalent.
+pub(crate) fn menu() -> Menu {
+    let mut tools: Vec<Node> = Status::ALL
+        .into_iter()
+        .map(|status| Item::new(tool_command(status), status.label()).shortcut(Chord::new(Mods::default(), digit(status))).radio(false).into())
+        .collect();
+    tools.push(Node::Separator);
+    tools.push(Item::new(PANEL_COMMAND, "Takeoff panel").into());
+    tools.push(Item::new(EXPORT_COMMAND, "Export takeoff as CSV…").into());
+    Menu::new("Atlas", vec![Node::submenu("Takeoff", tools)])
 }
 
-/// The takeoff tools in the floating tool strip beside the page: a divider, then a green, a
-/// yellow and a red box, each with its key in the corner.
-pub(crate) fn quick_bar_tools(app: &mut PdfCraftApp, ui: &mut egui::Ui, t: &crate::theme::Tokens) {
-    use egui::{Rect, Sense, Stroke, vec2};
-    let (line, _) = ui.allocate_exact_size(vec2(32.0, 9.0), Sense::hover());
-    ui.painter().hline(line.x_range().shrink(6.0), line.center().y, Stroke::new(1.0, t.divider));
+/// The takeoff tools under the floating toolbar's tools: a divider, then a green, a yellow and a
+/// red box, each with its key in the corner.
+pub(crate) fn quick_bar_tools(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
+    Divider::horizontal().show(ui);
+    let env = Env::of(ui);
+    let [r, g, b, a] = env.tokens.color.text.muted.0;
+    let ink = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+    let font = egui::TextStyle::Small.resolve(ui.style());
     for status in Status::ALL {
-        let selected = app.quick_tool == QuickTool::Takeoff(status);
-        let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-        let press = crate::theme::Press::track(ui, &resp);
-        press.wash(ui, rect, t.radius, selected);
-        let body = rect.translate(press.offset());
-        let colour = takeoff_tool::color(status);
-        let mark = Rect::from_center_size(body.center() - vec2(1.0, 1.0), vec2(16.0, 13.0));
-        ui.painter().rect_filled(mark, 2.0, colour.gamma_multiply(0.18));
-        ui.painter().rect_stroke(mark, 2.0, Stroke::new(2.5, colour), egui::StrokeKind::Middle);
+        let label = status.label();
+        let icon = IconSpec::svg(IconId::new("square")).data_color(DataColor::new(takeoff_tool::color(status)));
+        let button = IconButton::new(icon)
+            .label(label)
+            .tooltip(format!("{label} (key {})", status.hotkey()))
+            .selected(app.quick_tool == QuickTool::Takeoff(status))
+            .show(ui);
+        let rect = button.response.rect;
         ui.painter().text(
-            body.right_bottom() + vec2(-3.0, -1.0),
+            rect.right_bottom() - egui::Vec2::splat(env.tokens.space.gap.tight),
             egui::Align2::RIGHT_BOTTOM,
             status.hotkey(),
-            crate::theme::medium(9.0),
-            t.text_faint,
+            font.clone(),
+            ink,
         );
-        let label = status.label();
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
-        if crate::theme::hand(resp).on_hover_text(format!("{label} (key {})", status.hotkey())).clicked() {
+        if button.clicked() {
             pick_tool(app, status);
         }
     }

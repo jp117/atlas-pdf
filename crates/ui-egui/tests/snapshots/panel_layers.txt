@@ -1,16 +1,27 @@
-Label = "Layers"
-Label = "1"
-Button "Close" [off]
-Button "Layer options" [off]
-TextInput
-Button "Electrical focus"
-Button "Show all"
-RadioButton "By trade" [on]
-RadioButton "By drawing" [off]
-Unknown
-CheckBox "Layer visibility" [on]
-Label = "General & annotation"
-Label = "1"
-Button "Only"
-CheckBox "Layer visibility" [on]
-Label = "Draft notes"
+TabPanel "Layers"
+  Button "Move tab group"
+  Button "Panel Menu"
+  Label "Layers"
+  Button "Close Layers"
+  TextInput "Search layers"
+  TextInput
+  Button "Electrical focus"
+  Button "Show all"
+  RadioGroup "Group layers"
+    Label "By trade"
+    RadioButton "By trade" [on]
+    Label "By drawing"
+    RadioButton "By drawing" [off]
+  List "Layers"
+    TreeItem "General & annotation"
+      Button "Collapse General & annotation" [on]
+      Cell "General & annotation"
+      Cell "General & annotation"
+        Button "Visibility General & annotation" [on]
+      Button "Only this group"
+      Switch "Visibility General & annotation" [on]
+    TreeItem "Draft notes"
+      Cell "Draft notes"
+      Cell "Draft notes"
+        Button "Visibility Draft notes" [on]
+      Switch "Visibility Draft notes" [on]

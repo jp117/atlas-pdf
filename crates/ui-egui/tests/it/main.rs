@@ -1,7 +1,6 @@
 //! The crate's integration tests, linked into one test binary. `perf.rs` keeps its own process:
 //! its frame-time budgets would charge each measurement for the other tests running beside it.
 
-mod print_rules;
 mod support;
 
 /// Tests that render pixels (`h.render()`) take this first, so only one wgpu device exists at a
@@ -40,13 +39,12 @@ mod create;
 mod date_format;
 mod dialog_chrome;
 mod document_links;
-mod download_mime;
+mod edit;
 mod editing;
 mod editor_taps;
 mod export;
 mod field_triggers;
 mod fill_sign;
-mod find_focus;
 mod find_replace;
 mod folders;
 mod fonts;
@@ -54,13 +52,16 @@ mod forms;
 mod identity;
 mod javascript;
 mod layer_actions;
+mod legacy_settings;
 mod links;
 mod marks;
 mod min_window;
 mod object_selection;
 mod ocr;
 mod open_action;
+mod optimize;
 mod organize_drag;
+mod page_view;
 mod pageboxes;
 mod panel_snapshots;
 mod paragraph_spacing;
@@ -70,11 +71,13 @@ mod pickers;
 mod pinned_tools;
 mod pointer;
 mod portfolio;
-mod preferences_layout;
+mod preferences;
 mod prepare;
 mod print;
 mod print_custom_paper_names;
 mod print_late_printer_list;
+// Atlas fork: the Print dialog following the printer rules.
+mod print_rules;
 mod properties_session;
 mod protect;
 mod reading_colors;
@@ -84,7 +87,6 @@ mod redact;
 mod reload;
 mod scan_clean;
 mod script_noop;
-mod scroll_prefetch;
 mod search_position;
 mod side_panels;
 mod signing;
@@ -97,12 +99,11 @@ mod stamps;
 mod status_layers;
 mod text_select;
 mod theme;
-mod theme_button;
 mod trust_signer;
 mod ui;
 mod updates;
 mod view;
 mod viewer;
 mod viewer_prefs;
-mod windows;
+mod windows; // Atlas fork: tabs across several windows (`atlas/windows.rs`).
 mod xfa;

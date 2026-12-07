@@ -2,6 +2,7 @@
 //! as the Layers panel does.
 
 use egui::Pos2;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_ui_egui::PdfCraftApp;
@@ -45,13 +46,16 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
 }
 
 fn harness_with(pdf: Vec<u8>, setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, PdfCraftApp> {
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |_cc| {
-        let mut app = PdfCraftApp::new();
-        app.set_option("language", "en").unwrap();
-        app.open_bytes("layers.pdf", None, pdf).unwrap();
-        app.set_option("zoom", "150").unwrap();
-        setup(&mut app);
-        app
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::support::test_app(crate::support::host());
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "layers.pdf", None, pdf).unwrap();
+            app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
+            setup(&mut app);
+            app
+        }
     });
     h.run_steps(6);
     h
@@ -104,7 +108,7 @@ fn links_set_layer_visibility() {
 #[test]
 fn push_buttons_set_layer_visibility() {
     // Both on, as the Layers panel can leave them.
-    let mut h = harness(|app| app.set_option("layer", "Green=on").unwrap());
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "layer", "Green=on").unwrap());
     assert_eq!(shown(&h), layers(true, true));
     // Turning Red on (it already is) turns Green, its radio-button partner, off.
     let button = at(&h, 70.0, 35.0);
@@ -118,12 +122,14 @@ fn push_buttons_set_layer_visibility() {
 fn layer_options_reset_to_initial_visibility() {
     // Red off and Green on: the opposite of how the file opens.
     let mut h = harness(|app| {
-        app.set_option("layer", "Red=off").unwrap();
-        app.set_option("layer", "Green=on").unwrap();
-        app.set_option("panel", "layers").unwrap();
+        app.set_option(&egui::Context::default(), "layer", "Red=off").unwrap();
+        app.set_option(&egui::Context::default(), "layer", "Green=on").unwrap();
+        app.set_option(&egui::Context::default(), "panel", "layers").unwrap();
     });
     assert_eq!(shown(&h), layers(false, true));
-    h.get_by_label("Layer options").click();
+    // The Layers panel's menu holds the catalog command (`layers.reset_visibility`, L-87).
+    // PLAN: `DockWords::default()` is assumed to give the framework's English words (`panel_menu`).
+    h.get_by_label(craft::ui::docking::DockWords::default().panel_menu.as_str()).click();
     h.run_steps(2);
     h.get_by_label("Reset to Initial Visibility").click();
     h.run_steps(3);
@@ -134,7 +140,36 @@ fn layer_options_reset_to_initial_visibility() {
     assert_eq!(doc.can_undo(), None, "nor is it an edit to undo");
 }
 
-// Atlas fork: PdfCraft's test of its Layers panel drawing the `/Order` tree (ISO 32000-2 Table 99)
-// is left out. Atlas PDF's panel groups layers by trade or by drawing (`atlas::layers_panel`) and
-// lists every layer; `pdfcraft-render`'s `the_layers_panel_presents_the_order_tree` still checks
-// the tree it is given.
+/// The Layers panel lists every layer under its trade, and a layer's row shows and hides it.
+///
+/// Atlas fork: this replaces PdfCraft's test of its panel drawing the `/Order` tree (ISO 32000-2
+/// Table 99). Atlas PDF's panel (`atlas::layers_panel`) groups every layer by trade or by drawing;
+/// `pdfcraft-render`'s `the_layers_panel_presents_the_order_tree` still checks the tree it is given.
+#[test]
+fn the_layers_panel_lists_every_layer_under_its_trade() {
+    let mut h = harness_with(fixture_with("/Order [[(Colours) 5 0 R]]"), |app| app.set_option(&egui::Context::default(), "panel", "layers").unwrap());
+    h.run_steps(2);
+    let trade = h.get_by_role_and_label(Role::TreeItem, "Other / CAD").rect();
+    let red = h.get_by_role_and_label(Role::TreeItem, "Red").rect();
+    assert!(red.min.y > trade.max.y - 1.0, "Red is listed under its trade");
+    h.get_by_role_and_label(Role::TreeItem, "Green");
+    assert!(h.query_by_label("Colours").is_none(), "no /Order label heads the rows");
+    assert_eq!(shown(&h), layers(true, false));
+    // Clicking the trade changes no layer; clicking Red hides it.
+    h.get_by_role_and_label(Role::TreeItem, "Other / CAD").click();
+    h.run_steps(2);
+    assert_eq!(shown(&h), layers(true, false));
+    h.get_by_role_and_label(Role::TreeItem, "Other / CAD").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TreeItem, "Red").click();
+    h.run_steps(3);
+    assert_eq!(shown(&h), layers(false, false));
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    assert!(!doc.dirty, "showing and hiding layers doesn't change the document");
+    assert_eq!(doc.can_undo(), None, "nor is it an edit to undo");
+
+    let h = harness(|app| app.set_option(&egui::Context::default(), "panel", "layers").unwrap());
+    h.get_by_role_and_label(Role::TreeItem, "Red");
+    h.get_by_role_and_label(Role::TreeItem, "Green");
+}

@@ -1,12 +1,25 @@
 //! The Takeoff panel: the three tools with their counts, every mark sheet by sheet, the selected
 //! mark's status and label, and CSV export. Comments go on the quote, not on boxes, so the panel
 //! has none (a comment another program left on a box is kept when the box is edited).
+//!
+//! The dock draws the panel's title and Close button; this is its body.
+
+use craft::behavior::IconId;
+use craft::host::{PickRequest, Picked, WriteIntent};
+use craft::theme::{TypeRole, Variant};
+use craft::ui::buttons::Button;
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::display::{Divider, Shade, Text};
+use craft::ui::layout_components::Stack;
+use craft::ui::primitives::{HAlign, IconSpec};
+use craft::ui::style::DataColor;
+use craft::ui::text::TextField;
+use pdfcraft_atlas::takeoff::{self, Listing, MAX_TEXT, Mark, MarkText, Status};
+use pdfcraft_engine::{DocId, Edit};
 
 use super::takeoff_tool::color;
 use crate::{PdfCraftApp, QuickTool};
-use egui::RichText;
-use pdfcraft_atlas::takeoff::{self, Listing, MAX_TEXT, Mark, MarkText, Status};
-use pdfcraft_engine::{DocId, Edit};
 
 /// What the panel shows, and the selected mark's editable copy.
 #[derive(Default)]
@@ -38,6 +51,11 @@ fn slot(status: Status) -> usize {
     }
 }
 
+/// A square in the status's colour, the icon of its tool and of its marks' rows.
+fn swatch(status: Status) -> IconSpec<'static> {
+    IconSpec::svg(IconId::new("square")).data_color(DataColor::new(color(status)))
+}
+
 /// What a click in the panel asks for, applied once drawing is done.
 enum Action {
     Tool(Status),
@@ -46,42 +64,29 @@ enum Action {
     Export,
 }
 
-/// The Takeoff side panel: a header like the other side panels' (`panels::right_panel`), then
-/// the panel.
-pub(crate) fn side_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    let t = crate::theme::Tokens::get(ui.ctx());
-    let mut close = false;
-    egui::Frame::NONE
-        .fill(t.panel)
-        .inner_margin(egui::Margin { left: 14, right: 12, top: 12, bottom: 8 })
-        .stroke(egui::Stroke::new(1.0, t.divider))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Takeoff").font(crate::theme::semibold(15.5)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if crate::icons::button(ui, "x", 26.0, false, "Close").clicked() {
-                        close = true;
-                    }
-                });
-            });
-            show(app, ui);
-        });
-    if close {
-        app.choose_right_panel(None);
+/// The Takeoff panel's body. Its edit is returned, for the side panel's post-pass to apply as it
+/// applies every panel's.
+pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> Option<Edit> {
+    let mut action = None;
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| action = body(app, ui));
+    match action? {
+        Action::Edit(edit) => return Some(*edit),
+        Action::Tool(status) => super::pick_tool(app, status),
+        Action::Select(page, annotation) => {
+            app.quick_tool = QuickTool::Select;
+            if let Some(view) = app.active.and_then(|i| app.views.get_mut(i)) {
+                view.go_to_page(page);
+                view.session.comments.select_only((page, annotation));
+            }
+        }
+        Action::Export => export_csv(app),
     }
-}
-
-fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    egui::ScrollArea::vertical().id_salt("atlas-takeoff-panel").auto_shrink([false, false]).show(ui, |ui| {
-        ui.add_space(6.0);
-        let action = body(app, ui);
-        apply(app, action);
-    });
+    None
 }
 
 fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> Option<Action> {
     let Some((index, id)) = app.active_ids() else {
-        ui.label("Open a drawing to start a takeoff.");
+        Text::new("Open a drawing to start a takeoff.").show(ui);
         return None;
     };
     let doc = app.session.get(id)?;
@@ -89,43 +94,47 @@ fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> Option<Action> {
     let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
     let can_edit = doc.allows_annotation();
     let view = app.views.get(index)?;
-    let (current, selected) = (view.current, view.comments.selected);
+    let (current, selected) = (view.current(), view.session.comments.primary());
+    let tool = app.quick_tool;
     let state = &mut app.atlas.panel;
     let mut action = None;
 
     // The tools, with how many of each this drawing has.
     let counts = listing.counts();
-    ui.horizontal_wrapped(|ui| {
-        for status in Status::ALL {
-            let n = counts.get(slot(status)).copied().unwrap_or(0);
-            let text = RichText::new(format!("■ {}  {n}", status.label())).color(color(status)).strong();
-            let tool = egui::Button::new(text).selected(app.quick_tool == QuickTool::Takeoff(status));
-            if ui.add_enabled(can_edit, tool).on_hover_text(format!("Draw {} boxes (key {})", status.label(), status.hotkey())).clicked() {
-                action = Some(Action::Tool(status));
-            }
+    for status in Status::ALL {
+        let n = counts.get(slot(status)).copied().unwrap_or(0);
+        let button = Button::new(format!("{}  {n}", status.label()))
+            .icon(swatch(status))
+            .align(HAlign::Start)
+            .selected(tool == QuickTool::Takeoff(status))
+            .enabled(can_edit)
+            .tooltip(format!("Draw {} boxes (key {})", status.label(), status.hotkey()));
+        if button.show(ui).clicked() {
+            action = Some(Action::Tool(status));
         }
-    });
+    }
     if !can_edit {
-        ui.label(RichText::new("This document's security settings don't allow comments.").weak());
+        Text::new("This document's security settings don't allow comments.").shade(Shade::Muted).show(ui);
     }
-    ui.label(RichText::new("Drag a box over equipment; click a box to select it. 1, 2, 3 re-mark the selected box (or pick the tool when none is selected); Delete removes it.").small().weak());
+    Text::new(
+        "Drag a box over equipment; click a box to select it. 1, 2, 3 re-mark the selected box (or pick the tool when none is selected); Delete removes it.",
+    )
+    .shade(Shade::Faint)
+    .show(ui);
     if listing.truncated {
-        ui.label(RichText::new("This document has too many annotations; only the first are listed.").weak());
+        Text::new("This document has too many annotations; only the first are listed.").shade(Shade::Muted).show(ui);
     }
-    ui.separator();
+    Divider::horizontal().show(ui);
 
     // Filters.
-    ui.horizontal_wrapped(|ui| {
-        for status in Status::ALL {
-            if let Some(hidden) = state.hidden.get_mut(slot(status)) {
-                let mut shown = !*hidden;
-                if ui.add(crate::widgets::checkbox(&mut shown, RichText::new(status.label()).color(color(status)))).changed() {
-                    *hidden = !shown;
-                }
-            }
+    for status in Status::ALL {
+        if let Some(hidden) = state.hidden.get_mut(slot(status)) {
+            let mut shown = !*hidden;
+            Checkbox::new(Bind::bound(&mut shown)).label(format!("Show {}", status.label())).show(ui);
+            *hidden = !shown;
         }
-    });
-    ui.add(crate::widgets::checkbox(&mut state.this_page, "This page only"));
+    }
+    Checkbox::new(Bind::bound(&mut state.this_page)).label("This page only").show(ui);
 
     // The marks, sheet by sheet.
     let shown: Vec<&Mark> = listing
@@ -135,25 +144,24 @@ fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> Option<Action> {
         .filter(|m| !state.this_page || m.page == current)
         .collect();
     if listing.marks.is_empty() {
-        ui.label(RichText::new("No takeoff marks yet.").weak());
+        Text::new("No takeoff marks yet.").shade(Shade::Muted).show(ui);
     } else if shown.is_empty() {
-        ui.label(RichText::new("No marks match the filters.").weak());
+        Text::new("No marks match the filters.").shade(Shade::Muted).show(ui);
     }
     let mut last_page = None;
     for m in &shown {
         if last_page != Some(m.page) {
             last_page = Some(m.page);
-            ui.add_space(4.0);
-            ui.label(RichText::new(sheet_title(&labels, m.page)).strong());
+            Text::new(sheet_title(&labels, m.page)).role(TypeRole::BodyStrong).show(ui);
         }
-        let is_selected = selected == Some((m.page, m.index));
-        let label = if m.label.is_empty() { "(no label)" } else { m.label.as_str() };
-        let row = ui.horizontal(|ui| {
-            let (swatch, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-            ui.painter().rect_filled(swatch, 2.0, color(m.status));
-            ui.selectable_label(is_selected, label)
-        });
-        if row.inner.clicked() {
+        let label = if m.label.is_empty() { "(no label)".to_owned() } else { m.label.clone() };
+        let row = Button::new(label)
+            .icon(swatch(m.status))
+            .align(HAlign::Start)
+            .variant(Variant::GHOST)
+            .selected(selected == Some((m.page, m.index)))
+            .tooltip(m.status.label());
+        if row.show(ui).clicked() {
             action = Some(Action::Select(m.page, m.index));
         }
     }
@@ -179,28 +187,25 @@ fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> Option<Action> {
         }
     }
     if let Some(e) = state.editor.as_mut() {
-        ui.separator();
-        ui.label(RichText::new("Selected mark").strong());
-        ui.horizontal_wrapped(|ui| {
+        Divider::horizontal().show(ui);
+        Text::new("Selected mark").role(TypeRole::BodyStrong).show(ui);
+        RadioGroup::new("Status", Bind::bound(&mut e.status)).show(ui, |ui, _| {
             for status in Status::ALL {
-                crate::widgets::radio_value(ui, &mut e.status, status, RichText::new(status.label()).color(color(status)));
+                Radio::new(status).label(status.label()).enabled(can_edit).show(ui);
             }
         });
-        ui.label("Label");
-        ui.add(egui::TextEdit::singleline(&mut e.label).desired_width(f32::INFINITY).char_limit(MAX_TEXT));
-        ui.horizontal(|ui| {
-            let text = MarkText { status: e.status, label: e.label.clone(), comment: e.comment.clone() };
-            if ui.add_enabled(can_edit, egui::Button::new("Save")).clicked() {
-                action = Some(Action::Edit(Box::new(Edit::UpdateTakeoffMark { page: e.page, index: e.index, text })));
-            }
-            if ui.add_enabled(can_edit, egui::Button::new("Delete")).clicked() {
-                action = Some(Action::Edit(Box::new(Edit::DeleteAnnotation { page: e.page, index: e.index })));
-            }
-        });
+        TextField::new("Label", Bind::bound(&mut e.label)).limit(MAX_TEXT).enabled(can_edit).show(ui);
+        let text = MarkText { status: e.status, label: e.label.clone(), comment: e.comment.clone() };
+        if Button::new("Save").enabled(can_edit).show(ui).clicked() {
+            action = Some(Action::Edit(Box::new(Edit::UpdateTakeoffMark { page: e.page, index: e.index, text })));
+        }
+        if Button::new("Delete").enabled(can_edit).show(ui).clicked() {
+            action = Some(Action::Edit(Box::new(Edit::DeleteAnnotation { page: e.page, index: e.index })));
+        }
     }
 
-    ui.separator();
-    if ui.add_enabled(!listing.marks.is_empty(), egui::Button::new("Export takeoff as CSV…")).clicked() {
+    Divider::horizontal().show(ui);
+    if Button::new("Export takeoff as CSV…").enabled(!listing.marks.is_empty()).show(ui).clicked() {
         action = Some(Action::Export);
     }
     action
@@ -215,28 +220,7 @@ fn sheet_title(labels: &[String], page: usize) -> String {
     }
 }
 
-fn apply(app: &mut PdfCraftApp, action: Option<Action>) {
-    let Some(action) = action else { return };
-    let Some((index, _)) = app.active_ids() else { return };
-    match action {
-        Action::Tool(status) => app.quick_tool = QuickTool::Takeoff(status),
-        Action::Select(page, annotation) => {
-            app.quick_tool = QuickTool::Select;
-            if let Some(view) = app.views.get_mut(index) {
-                view.go_to_page(page);
-                view.comments.selected = Some((page, annotation));
-            }
-        }
-        Action::Edit(edit) => {
-            if let Some(view) = app.views.get_mut(index) {
-                view.pending_edit = Some(*edit);
-            }
-        }
-        Action::Export => export_csv(app),
-    }
-}
-
-/// Save the active document's marks as CSV beside it (asking where).
+/// Save the active document's marks as CSV (asking where; a browser downloads it).
 pub(crate) fn export_csv(app: &mut PdfCraftApp) {
     let Some((_, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
@@ -249,25 +233,19 @@ pub(crate) fn export_csv(app: &mut PdfCraftApp) {
             return;
         }
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let write =
-            move |app: &mut PdfCraftApp, path: std::path::PathBuf| match crate::editing::write_atomically(&path.to_string_lossy(), csv.as_bytes()) {
-                Ok(()) => app.notify("Saved the takeoff."),
-                Err(e) => app.notify(e.to_string()),
-            };
-        match app.export_dir_override.as_ref().map(|d| std::path::PathBuf::from(d).join(&name)) {
-            Some(path) => write(app, path),
-            None => {
-                let dialog = rfd::AsyncFileDialog::new().set_file_name(&name).add_filter("CSV", &["csv"]);
-                app.ask_one(crate::pickers::Ask::Save(dialog), None, write);
-            }
+    let request = PickRequest::save("takeoff").file_name(name).filter("CSV", &["csv"]);
+    app.pick_file(request, None, move |app: &mut PdfCraftApp, _: &egui::Context, picked: Picked| {
+        let Some(path) = picked.first_path() else { return };
+        // A browser answers with a name, not a path to write: the files service hands the bytes over as a download.
+        let written = match picked {
+            Picked::Paths(_) => craft::atomic::atomic_write(&path, csv.as_bytes()).map(|()| "Saved the takeoff.").map_err(|e| e.to_string()),
+            _ => app.host.files().write(&path, csv.as_bytes(), WriteIntent::SaveAs).map(|_| "Downloaded the takeoff.").map_err(|e| e.to_string()),
+        };
+        match written {
+            Ok(done) => app.notify(done),
+            Err(e) => app.notify(e),
         }
-    }
-    #[cfg(target_arch = "wasm32")]
-    if let Err(e) = crate::editing::download(&name, csv.as_bytes()) {
-        app.notify(&e);
-    }
+    });
 }
 
 #[cfg(test)]

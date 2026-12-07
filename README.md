@@ -87,16 +87,19 @@ On Wayland, which doesn't let apps place windows, the tab's window opens when yo
 and a tab dropped on another window opens its own window (use **Move to window**).
 
 This started as PdfCraft's pull request
-[storytold/pdfcraft#3483](https://github.com/storytold/pdfcraft/pull/3483), merged into Atlas
-before upstream has merged it. Carrying the tab in its own window is Atlas's
-(`ui-egui/src/atlas/tear_off.rs`).
+[storytold/pdfcraft#3483](https://github.com/storytold/pdfcraft/pull/3483), which upstream closed
+unmerged. Since v0.23.2 it is built on the craft framework's tab strip and window host
+(`ui-egui/src/atlas/windows.rs`). Carrying the tab in its own window is
+`ui-egui/src/atlas/tear_off.rs`.
 
 ### Pages between windows
 
-Drag page thumbnails out of the Pages panel and onto the Pages panel of a document in another
-Atlas PDF window: the pages are copied in at the gap under the pointer, selected, and the window
-comes to the front. The document they came from keeps them. A drag released anywhere else outside
-its window changes nothing. One Undo in the receiving document takes the pages out again.
+Drag page thumbnails out of the Pages panel and onto another Atlas PDF window. Over its Pages
+panel the pages are copied in at the gap under the pointer; over its pages, before the page under
+the pointer (its upper half) or after it (its lower half). A line marks the place while the button
+is held. The copies are selected and the window comes to the front. The document they came from
+keeps them. Escape, or letting go anywhere else, changes nothing. One Undo in the receiving
+document takes the pages out again.
 
 The drop needs to know where each window is on screen. X11 and Windows say so; Wayland doesn't,
 so there the pages stay in their own window, and Copy and **Paste after** in the thumbnails' menu
@@ -173,23 +176,28 @@ code is kept out of upstream files so merges stay cheap:
 | `crates/ui-egui/src/atlas/print_routing.rs`, `print_rules_ui.rs` | The Print dialog following the rules; Preferences ▸ Printer rules |
 | `crates/atlas/src/printer_papers.rs`, `crates/ui-egui/src/atlas/printer_papers.rs` | Which papers a printer's driver takes, and keeping Print's paper to them |
 | `crates/automation/src/atlas_print.rs`    | `doc_print`'s `auto` mode, `print_plan`, `print_rules*`           |
+| `crates/ui-egui/src/atlas/windows.rs`     | Document tabs across several windows                              |
 | `crates/ui-egui/src/atlas/tear_off.rs`    | A dragged-out tab carried in its own window, across monitors      |
+| `crates/ui-egui/src/atlas/page_drop.rs`   | Page thumbnails dropped into another window's document            |
+| `crates/ui-egui/src/atlas/updates.rs`, `platform/updates.rs` | Update check and install from Atlas PDF's releases |
 
 Upstream files carry one- to three-line hooks, each marked `Atlas fork`:
 - `engine/src/{edit,edit/labels,edit/run,history,document,comments,error}.rs`: the takeoff edits
   and SHX filtering;
 - `render/src/{lib,text/device,inspect/annotations}.rs` and `render/src/raster{,/pool}.rs` (the
   shared image cache);
-- `ui-egui/src/{lib,state,app,canvas,hotbar,chrome,menus,editing}.rs`,
-  `ui-egui/src/app/{control,keys}.rs`, `ui-egui/src/canvas/{page_input,page_cursor}.rs`,
-  `ui-egui/src/control/host.rs`, `ui-egui/src/dialogs/preferences.rs` and
-  `ui-egui/src/panels/{right,pages}.rs`;
+- `ui-egui/src/{lib,state,app,canvas,chrome,commands,control,editing,home,hotbar,menus,notices,panels}.rs`;
+- `ui-egui/src/app/{control,files,picks,prefs,reload,settings}.rs`, `canvas/{image_pick,page_tools}.rs`,
+  `chrome/{doc_tabs,mode_bar}.rs`, `commands/catalog.rs`, `control/host.rs`,
+  `dialogs/{about,preferences,rename_ui}.rs`, `editing/close.rs`,
+  `panels/{layers,pages,right,side_panels}.rs`, `persist/{last_session,recovery}.rs`,
+  `workflows/combine_ui/session.rs` and `workflows/print_ui{,/body,/dialog,/draft}.rs`;
 - `automation/src/{lib,dispatch,tools}.rs`;
 - `xtask/src/layers.rs`.
 
-The takeoff tool is a page module (`atlas/takeoff_tool.rs`), so upstream's page rules bind it: it
-reads `PagePointer`, claims the cursor and acts on a press only when it is nobody's. Tests in
-`canvas/page_pointer/tests.rs` enforce them.
+The takeoff tool is a page tool (`atlas/takeoff_tool.rs`, a `CanvasTool` run from
+`canvas/page_tools.rs`), so upstream's tool host decides which tool gets a press and the cursor.
+Its 1, 2, 3 and Delete keys are commands (`commands/catalog.rs`).
 
 The Atlas menu is part of upstream's menu bar (`ui-egui/src/menus.rs`, from craft-menu), so on
 macOS it is in the native menu bar too.
@@ -235,10 +243,9 @@ that skips them only gets harder to merge. Resolve each conflict by re-applying 
 - **Every `Atlas fork` hook.** `crates/atlas/tests/fork_hooks.rs` counts the marked lines in every
   file and fails when a merge drops one. When a hook moves (upstream split the file), update its
   `HOOKS` table in the merge; never lower a count without finding where the hook went.
-- **Tabs in several windows** come from storytold/pdfcraft#3483, which upstream hadn't merged
-  when Atlas took it (2026-10-29). Once upstream merges it, the merge brings nothing new. If
-  upstream merges a different design instead, take upstream's and drop #3483's code
-  (`ui-egui/src/windows.rs` and its hooks).
+- **Tabs in several windows** are Atlas's own (`ui-egui/src/atlas/windows.rs`, `tear_off.rs`,
+  `page_drop.rs`); upstream PdfCraft has one window. If upstream ships its own several-window
+  design, take upstream's and drop ours with its hooks.
 
 To take one particular fix whose commit applies cleanly, use `git cherry-pick <commit>`. After
 taking anything from upstream, run the quality gates on the crates it touched and
