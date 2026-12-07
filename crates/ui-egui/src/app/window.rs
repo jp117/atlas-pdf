@@ -23,17 +23,6 @@ impl PdfCraftApp {
         if self.requires_native_frame {
             return false;
         }
-<<<<<<< HEAD
-        let app_frame = self.draws_window_frame();
-        // Per window: a window opened later starts with the frame the preference asked for then.
-        let shown = &mut self.window_geometry.entry(self.current_window).or_default().app_frame;
-        if *shown != Some(app_frame) {
-            // The window opens undecorated, so only a change from that needs a command.
-            if shown.is_some() || !app_frame {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!app_frame));
-            }
-            *shown = Some(app_frame);
-=======
         let Some(desktop) = WindowHost::of(ctx).desktop() else { return false };
         let env = std::env::var(Prefix::new("PDFCRAFT").var_name()).or_else(|_| std::env::var(Prefix::default().var_name())).ok();
         let frame = |pref| {
@@ -68,7 +57,6 @@ impl PdfCraftApp {
     pub fn set_full_screen(&mut self, on: bool) {
         if on && !self.full_screen() {
             self.screen_mode_before_full_screen = self.screen_mode;
->>>>>>> v0.23.2
         }
         let mode = if on { ScreenMode::FullScreen } else { std::mem::take(&mut self.screen_mode_before_full_screen) };
         self.set_screen_mode(mode);

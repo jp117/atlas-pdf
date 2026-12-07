@@ -40,18 +40,10 @@ use pdfcraft_ui_egui::PdfCraftApp;
 
 #[cfg(target_os = "macos")]
 mod apple_events;
-<<<<<<< HEAD
-// Atlas fork: Setup's hooks and in-place updates; the Linux AppImage's updates and menu entry.
-#[cfg(any(target_os = "windows", target_os = "linux"))]
-mod atlas_install;
-#[cfg(target_os = "windows")]
-mod atlas_register;
-=======
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
 mod compatibility_frame;
->>>>>>> v0.23.2
 mod compositor_gpu;
 #[cfg(target_os = "windows")]
 mod desktop_monitors;
@@ -62,27 +54,15 @@ mod profile_root;
 mod reopen;
 mod single_instance;
 mod startup;
-<<<<<<< HEAD
-mod text_scale;
-mod updates;
-=======
 #[cfg(target_os = "windows")]
 mod window_placement;
->>>>>>> v0.23.2
 #[cfg(test)]
 #[path = "windows_manifest.rs"]
 mod windows_manifest;
 
-<<<<<<< HEAD
-/// Freedesktop app id: the `.desktop` file name and the hicolor icon name (the macOS bundle id
-/// too, which `xtask` checks against this line). The windows torn off a tab carry the same.
-// Atlas fork: the AppImage's launcher entry names this id (pdfcraft_atlas::brand::APP_ID).
-const APP_ID: &str = pdfcraft_atlas::brand::APP_ID;
-=======
 /// Freedesktop app id: the `.desktop` file name and the hicolor icon name.
 const APP_ID: &str = "ai.storyteller.pdfcraft";
 const NIGHTLY_APP_ID: &str = "ai.storyteller.pdfcraft.nightly";
->>>>>>> v0.23.2
 
 /// The app icon (assets/app-icon/README.md). macOS gets the version on Apple's icon grid, with a
 /// transparent margin; Windows and Linux get the full-bleed tile.
@@ -205,30 +185,6 @@ fn print_and_exit(text: &str) -> eframe::Result {
     Ok(())
 }
 
-<<<<<<< HEAD
-/// The app was called PrintCraft before; settings saved then are under this key.
-const LEGACY_STORAGE_KEY: &str = "printcraft";
-
-/// The preferences folder (`app.ron`, docs/development.md). In portable mode it is the portable
-/// data folder beside the executable (#157). XDG desktops use the configuration base; other
-/// platforms keep eframe's folder. Logs and recovery stay in the data folder. Atlas fork:
-/// `AtlasPDF`, apart from an installed PdfCraft's.
-fn settings_dir() -> Option<std::path::PathBuf> {
-    let legacy = eframe::storage_dir(pdfcraft_atlas::brand::DATA_NAME);
-    match settings::directory(
-        cfg!(all(unix, not(target_os = "macos"))),
-        pdfcraft_ui_egui::portable::data_dir(),
-        legacy.clone(),
-        std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from),
-        std::env::home_dir(),
-    ) {
-        Ok(dir) => dir,
-        Err(e) => {
-            log::warn!("could not migrate preferences to the XDG configuration folder; using the original location: {e}");
-            legacy
-        }
-    }
-=======
 // PLAN: assumed pdfcraft_ui_egui::settings::{resolution() -> &'static craft::settings::Resolved (the portable_dir() resolution), open() -> Store, dictionary_dir() -> Option<PathBuf>} (pdf-shell-w9).
 /// The preferences folder (`app.ron`, docs/development.md), as the settings resolution chose it:
 /// `PdfCraftData` beside the executable in portable mode (#157), else the platform's folder.
@@ -239,7 +195,6 @@ fn settings_dir() -> Option<std::path::PathBuf> {
 /// Whether settings, logs and recovery live beside the executable (#157).
 fn portable() -> bool {
     pdfcraft_ui_egui::settings::resolution().rule == craft::settings::Rule::Portable
->>>>>>> v0.23.2
 }
 
 /// Move the settings and crash-recovery folders of the app's former name, PrintCraft, to the new
@@ -254,7 +209,7 @@ fn migrate_legacy_folders() {
     // Recovery lives in the settings folder except on Windows, where it is under %LOCALAPPDATA%.
     if cfg!(windows) {
         let local = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-        moves.push((local.as_ref().map(|d| d.join("PrintCraft")), local.map(|d| d.join(pdfcraft_atlas::brand::DATA_NAME))));
+        moves.push((local.as_ref().map(|d| d.join("PrintCraft")), local.map(|d| d.join("PdfCraft"))));
     }
     for (old, new) in moves {
         let (Some(old), Some(new)) = (old, new) else { continue };
@@ -308,11 +263,6 @@ fn main() -> eframe::Result {
     }
     // aws-lc detects the CPU's features here, where it used to before `main` (`init_crypto`).
     pdfcraft_engine::sign::init_crypto();
-<<<<<<< HEAD
-    // Atlas fork: no craft-update helper; Atlas updates through `atlas_install` (Velopack).
-    // First, so the panic hook and every start-up warning are recorded (`logging`).
-    let logger = logging::install();
-=======
     let Some(raw_args) = prepare_launch() else { return Ok(()) };
     // Windows: the update helper is a copy of this program started with `--finish-update`.
     #[cfg(windows)]
@@ -323,7 +273,6 @@ fn main() -> eframe::Result {
     }
     // First, so the panic hook and every start-up warning are recorded.
     let logger = craft::platform::logs::install(craft::platform::logs::LogNames::new("pdfcraft"));
->>>>>>> v0.23.2
     if let Some(value) = pdfcraft_platform::crypto_env::dropped() {
         let name = pdfcraft_platform::crypto_env::IA32CAP;
         log::warn!("{name} was set to {value}; PdfCraft started again without it (aws-lc stops on a CPU feature the processor lacks)");
@@ -345,14 +294,7 @@ fn main() -> eframe::Result {
             let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("pdfcraft: {report}\n"));
         }
     }));
-<<<<<<< HEAD
-    // Atlas fork: Setup's install, update and uninstall hooks are answered here, and exit.
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    atlas_install::startup();
-    let mut startup = startup::Arguments::parse(std::env::args().skip(1));
-=======
     let mut startup = startup::Arguments::parse_for_profile(raw_args.into_iter().map(|a| a.to_string_lossy().into_owned()), is_nightly());
->>>>>>> v0.23.2
     if startup.version {
         return print_and_exit(&format!("pdfcraft {}", pdfcraft_engine::build_info::version()));
     }
@@ -376,12 +318,6 @@ fn main() -> eframe::Result {
     // The log file stays in the data folder; opened after the arguments (so `--version` leaves
     // no file behind) and after the PrintCraft migration (which a fresh folder would block).
     // Records logged until now are written to it first.
-<<<<<<< HEAD
-    if let (Some(logger), Some(dir)) = (
-        logger,
-        pdfcraft_ui_egui::portable::data_dir().map(std::path::Path::to_path_buf).or_else(|| eframe::storage_dir(pdfcraft_atlas::brand::DATA_NAME)),
-    ) {
-=======
     let data_dir = if let Some(root) = launch_profile::current().root() {
         Some(root.to_path_buf())
     } else if portable() {
@@ -390,7 +326,6 @@ fn main() -> eframe::Result {
         eframe::storage_dir("PdfCraft")
     };
     if let (Some(logger), Some(dir)) = (logger, data_dir) {
->>>>>>> v0.23.2
         match logger.attach_dir(&dir.join("logs")) {
             Ok(path) => log::info!("{} {}, log file {}", app_title(), built_version(), path.display()),
             // Standard error only by now (`attach_dir` gave up on the file); unlike `eprintln!`, never panics.
@@ -475,13 +410,8 @@ fn main() -> eframe::Result {
     let started = Rc::new(Cell::new(false));
     startup_stage(startup_time, if choice == RendererChoice::Gl { "initializing OpenGL" } else { "initializing wgpu" });
     let result = eframe::run_native(
-<<<<<<< HEAD
-        pdfcraft_atlas::brand::APP_NAME,
-        native_options(launch.integrated, launch.window_controls.is_some(), first),
-=======
         app_title(),
         native_options(launch.integrated(), first),
->>>>>>> v0.23.2
         app_creator(
             launch.clone(),
             Rc::clone(&started),
@@ -490,11 +420,7 @@ fn main() -> eframe::Result {
             &apple_events,
         ),
     );
-<<<<<<< HEAD
-    let result = match result {
-=======
     let final_result = match result {
->>>>>>> v0.23.2
         // Only a renderer that couldn't start: without a window or display at all, OpenGL can't
         // help either, and winit's own error says more.
         Err(e @ eframe::Error::Wgpu(_)) if retry_with_gl(choice, started.get()) => {
@@ -504,13 +430,8 @@ fn main() -> eframe::Result {
             startup_stage(startup_time, "retrying with OpenGL");
             (launch.frame, launch.requires_native_frame) = frame_for(eframe::Renderer::Glow);
             eframe::run_native(
-<<<<<<< HEAD
-                pdfcraft_atlas::brand::APP_NAME,
-                native_options(launch.integrated, launch.window_controls.is_some(), eframe::Renderer::Glow),
-=======
                 app_title(),
                 native_options(launch.integrated(), eframe::Renderer::Glow),
->>>>>>> v0.23.2
                 app_creator(
                     launch,
                     Rc::clone(&started),
@@ -522,19 +443,12 @@ fn main() -> eframe::Result {
         }
         other => other,
     };
-<<<<<<< HEAD
-    // Atlas fork: a downloaded update installs once the window has closed.
-    #[cfg(any(target_os = "windows", target_os = "linux"))]
-    atlas_install::install_on_exit();
-    result
-=======
     nightly_session::finish_once(&nightly_watch, started.get());
     final_result
 }
 
 fn startup_stage(start: std::time::Instant, stage: &str) {
     log::info!(target: "pdfcraft::startup", "+{} ms: {stage}", start.elapsed().as_millis());
->>>>>>> v0.23.2
 }
 
 /// Which renderer to start with, from `PDFCRAFT_RENDERER`.
@@ -606,21 +520,12 @@ fn retry_with_gl(choice: RendererChoice, app_started: bool) -> bool {
 /// The window and renderer settings for one run.
 fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
-<<<<<<< HEAD
-        .with_title(pdfcraft_atlas::brand::APP_NAME)
-        .with_inner_size([1440.0, 920.0])
-        .with_min_inner_size(pdfcraft_ui_egui::MIN_WINDOW_SIZE)
-        .with_drag_and_drop(true)
-        // Wayland app id. Atlas fork: matches the AppImage's launcher entry (pdfcraft_atlas::desktop_entry).
-        .with_app_id(APP_ID);
-=======
         .with_title(app_title())
         .with_inner_size([1440.0, 920.0])
         .with_min_inner_size(pdfcraft_ui_egui::MIN_WINDOW_SIZE)
         .with_drag_and_drop(true)
         // Wayland app id: matches packaging/linux/ai.storyteller.pdfcraft.desktop (or .nightly).
         .with_app_id(app_id());
->>>>>>> v0.23.2
     // eframe replaces ICON_BIG with a system-sized icon on its first active frame.
     // An explicitly empty icon disables that setter (None selects eframe's default).
     // Windows installs both sizes directly through winit in app_creator instead.
@@ -797,24 +702,10 @@ fn app_creator<'a>(
         app.units = pdfcraft_ui_egui::units::Unit::system();
         // The system's reopen-windows choice (macOS) starts the preference; a saved choice replaces it.
         app.reopen_last_session = reopen::system_default();
-<<<<<<< HEAD
-        if let Some(json) = cc.storage.and_then(|s| s.get_string("pdfcraft").or_else(|| s.get_string(LEGACY_STORAGE_KEY))) {
-            app.restore(&json);
-        }
-        app.window_state = pdfcraft_ui_egui::window_state::WindowState::started_with(cc.storage);
-        app.integrated_titlebar = integrated;
-        app.window_controls = window_controls;
-        // The windows a tab is dragged out into carry the same icon.
-        app.window_icon = eframe::icon_data::from_png_bytes(APP_ICON_PNG).ok().map(std::sync::Arc::new);
-        app.system_text_scale = text_scale::system();
-        // Windows' Animation effects setting, which Preferences ▸ Animation effects follows unless
-        // it is set to On or Off.
-=======
         startup_stage(startup_time, "applying preferences");
         let settings = pdfcraft_ui_egui::settings::open();
         app.apply_settings(settings.get());
         app.attach_settings(settings);
->>>>>>> v0.23.2
         #[cfg(target_os = "windows")]
         if let Some(window) = cc.winit_window() {
             window_placement::restore(window, cc.storage, cc.egui_ctx.zoom_factor());
@@ -826,19 +717,8 @@ fn app_creator<'a>(
             }));
             set_taskbar_icon(window);
         }
-<<<<<<< HEAD
-        app.update_source = Some(std::sync::Arc::new(updates::latest_release));
-        // Atlas fork: copies installed by Setup, and the AppImage, update themselves.
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
-        atlas_install::attach(&mut app);
-=======
         app.set_startup_update_check(!is_nightly());
->>>>>>> v0.23.2
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
-        // Atlas fork: the Print dialog follows the printer rules.
-        if let Some(file) = pdfcraft_atlas::print_rules::app_file() {
-            app.use_print_rules_file(file);
-        }
         app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));
         // The native menu bar. Its Quit (⌘Q) closes the window rather than ending the process as

@@ -114,16 +114,11 @@ impl PdfCraftApp {
     /// Colors). A document the change actually touches re-renders.
     pub fn set_reading_colors(&mut self, colors: pdfcraft_render::ReadingColors) {
         self.reading_colors = colors;
-        // The documents of every window, not only the current one's.
-        for window in self.window_ids() {
-            self.with_window(window, |app| {
-                for i in 0..app.views.len() {
-                    // Idempotent per document: the engine says whether anything changed.
-                    if app.session.set_reading_colors(app.views[i].id, colors) {
-                        app.views[i].invalidate_content();
-                    }
-                }
-            });
+        for i in 0..self.views.len() {
+            // Idempotent per document: the engine says whether anything changed.
+            if self.session.set_reading_colors(self.views[i].id, colors) {
+                self.views[i].invalidate_content();
+            }
         }
     }
 
@@ -136,65 +131,6 @@ impl PdfCraftApp {
     /// The user's persistent state as the typed settings the store writes. Local only.
     pub fn settings_snapshot(&self) -> PdfCraftSettings {
         let trusted: Vec<String> = self.session.trusted_certificates().iter().map(pdfcraft_engine::sign::x509::to_pem).collect();
-<<<<<<< HEAD
-        // The Print dialog's choices that describe how this computer prints (#2001), named as
-        // `doc_print` names them. Copies, pages, layout and orientation are one job's.
-        let print = serde_json::json!({
-            "duplex": print_names::duplex(self.print_draft.duplex),
-            "grayscale": self.print_draft.grayscale,
-            "collate": self.print_draft.collate,
-            // Atlas fork: what the printer rules chose for this job isn't the sizing last used.
-            "size": print_names::size_mode(self.print_draft.routing.layout_to_remember().map_or(self.print_draft.size, |(_, size)| size)),
-            "custom_scale": self.print_draft.custom_scale,
-            "comments_forms": print_names::content(self.print_draft.content),
-            "binding": print_names::binding(self.print_draft.binding),
-            "as_image": self.print_draft.as_image,
-            "dpi": self.print_draft.dpi,
-        });
-        let mut v = serde_json::json!({
-            "side_panels": self.side_panels.to_json(self.left_open),
-            "docking_right": self.right,
-            "recent": self.recent.iter().take(self.recent_limit).collect::<Vec<_>>(),
-            "reopen_last_session": self.reopen_last_session,
-            "restore_last_view": self.restore_last_view,
-            "last_views": self.last_views_to_save(),
-            // Kept only while the preference is on.
-            "last_session": self.reopen_last_session.then(|| self.session_to_save()),
-            "reload_changed_files": self.reload_changed_files,
-            "system_title_bar": self.system_title_bar,
-            "pinned_folders": self.pinned.folders,
-            "pinned_folders_collapsed": self.pinned.collapsed,
-            "theme": self.theme_preference,
-            "scroll_speed": self.scroll_speed,
-            "invert_middle_drag": self.invert_middle_drag,
-            "animation_effects": self.animation_effects,
-            "default_mode": self.default_mode,
-            "default_layout": canvas::display_token(self.view_defaults.layout, self.view_defaults.continuous),
-            "default_zoom": self.view_defaults.zoom_name(),
-            "always_default_view": self.always_default_view,
-            "highlight_fields": self.view_defaults.highlight_fields,
-            "units": self.units,
-            "language": self.language,
-            "reading_colors": self.reading_colors,
-            // Null follows the system's text scaling.
-            "ui_scale": self.ui_scale,
-            "flatten_fill_sign": self.flatten_fill_sign_on_save,
-            "ask_to_lock_signatures": self.ask_to_lock_signatures,
-            "fill_text_size": self.fill_text_size,
-            "fill_text_border": self.fill_text_default.width,
-            "fill_text_border_color": self.fill_text_default.color,
-            "fill_text_border_shape": self.fill_text_default.shape.name(),
-            "date_format": self.session.date_format(),
-            // Null follows the interface language.
-            "date_language": self.session.date_language(),
-            "author": self.comment_prefs.author,
-            // Per-tool comment defaults (colours, opacity, widths), so Make Current
-            // Properties Default survives a restart (#340).
-            "comment_styles": self
-                .comment_prefs
-                .styles()
-                .map(|(t, s)| serde_json::json!({
-=======
         let d = &self.print_draft;
         let size = d.paper_size();
         let layout = settings::Layout {
@@ -276,7 +212,6 @@ impl PdfCraftApp {
             .styles()
             .map(|(t, s)| {
                 serde_json::json!({
->>>>>>> v0.23.2
                     "tool": t.command(),
                     "color": s.color,
                     "opacity": s.opacity,
@@ -302,60 +237,6 @@ impl PdfCraftApp {
             }),
             sign_graphic: Some(self.sign_graphic.clone()),
             // macOS Keychain and Windows store identities are read from their OS key stores each time.
-<<<<<<< HEAD
-            "digital_ids": self.digital_ids.iter().filter(|e| !e.path.starts_with("keychain:") && !e.path.starts_with("windows:")).collect::<Vec<_>>(),
-            "trusted": trusted,
-            "custom_stamps": stamps_ui::encode(&self.custom_stamps),
-            "javascript": self.session.javascript(),
-            "actions": actions_ui::encode(&self.custom_actions),
-            "combine_columns": self.combine_columns.to_json(),
-            "combine_view": self.combine_view.as_str(),
-            "combine_zoom": self.combine_zoom,
-            "comments_panel_closed": self.comments_panel_closed,
-            "right_panel_closed": self.right_panel_closed,
-            "ocr": self.ocr_draft.to_pref(),
-        });
-        // Set apart: one more key inside the macro above passes serde_json's recursion limit.
-        v["default_page_gaps"] = serde_json::Value::Bool(self.view_defaults.show_page_gaps);
-        v["recent_limit"] = serde_json::json!(self.recent_limit);
-        v["fill_text_color"] = serde_json::json!(self.fill_text_color);
-        v["full_screen_fill"] = serde_json::Value::Bool(self.view_defaults.full_screen_fill);
-        v["full_screen_escape_exits"] = serde_json::Value::Bool(self.full_screen_escape_exits);
-        v["redact_prefs"] = self.redact_defaults.to_json();
-        v["pinned_tools"] = serde_json::json!(self.pinned_tools);
-        // Set outside json! above, which is at serde_json's macro recursion limit.
-        v["hide_empty_highlight_hover"] = serde_json::Value::Bool(self.comment_prefs.hide_empty_highlight_hover);
-        // The Print dialog's own paper sizes (print.page-setup).
-        v["print_custom_papers"] = serde_json::json!(self.print_draft.custom_papers);
-        v["show_page_edge_shadows"] = self.show_page_edge_shadows.into();
-        // Not `check_updates_at_start`: that key was an opt-in of its own, off unless chosen, and
-        // settings written then would turn this off unasked.
-        v["update_check_at_start"] = self.update_check_at_start.into();
-        v["hotbar"] = serde_json::to_value(&self.hotbar).unwrap_or_default();
-        v["comment_tool_pinned"] = serde_json::Value::Bool(self.comment_prefs.pinned);
-        v["show_secured_notice"] = serde_json::Value::Bool(self.show_secured_notice);
-        v["text_links"] = serde_json::Value::Bool(self.text_links);
-        v["organize_zoom"] = serde_json::json!(self.organize_zoom);
-        // Canonical names survive changes to the order of PAPERS and do not depend on UI language;
-        // a custom paper is stored by the name it was given.
-        let d = &self.print_draft;
-        // Atlas fork: what the printer rules preselected isn't the paper last used.
-        let paper = d.routing.paper_to_remember(d.paper);
-        v["print_paper"] = serde_json::json!((paper < d.paper_count()).then(|| d.paper_name_at(paper)));
-        let size = match paper.checked_sub(d.papers.len()) {
-            None => d.papers.get(paper).map(|p| p.1),
-            Some(c) => d.custom_papers.get(c).map(|p| (p.width, p.height)),
-        }
-        .unwrap_or_else(|| d.paper_size());
-        v["print_paper_size"] = serde_json::json!([size.0, size.1]);
-        v["print_paper_overridden"] = serde_json::json!(self.print_draft.paper_overridden);
-        // Also set outside json! above, which is at serde_json's macro recursion limit.
-        v["print"] = print;
-        // Each printer's paper, sizing and two-sided choice, the one printed to last first (#2001).
-        v["print_printers"] = crate::print_ui::setups_to_json(&self.print_draft.setups);
-        crate::atlas::print_routing::persist(&self.print_draft.routing, &mut v);
-        v.to_string()
-=======
             digital_ids: Some(
                 self.digital_ids.iter().filter(|e| !e.path.starts_with("keychain:") && !e.path.starts_with("windows:")).cloned().collect(),
             ),
@@ -376,7 +257,6 @@ impl PdfCraftApp {
         // Kept only while the preference is on.
         let session = settings::Session { last_session: self.reopen_last_session.then(|| json_text(&self.session_to_save())).flatten() };
         PdfCraftSettings { layout, print, behavior, view, comment, signature, dock, recent, hotbar, session }
->>>>>>> v0.23.2
     }
 
     /// Hands the app the settings store it saves the preferences to from now on (the launch opens it).
@@ -600,15 +480,8 @@ impl PdfCraftApp {
         if let Some(on) = b.always_default_view {
             self.always_default_view = on;
         }
-<<<<<<< HEAD
-        self.restore_print_prefs(v);
-        crate::atlas::print_routing::restore(&mut self.print_draft.routing, v);
-        if let Some(on) = v["highlight_fields"].as_bool() {
-            self.view_defaults.highlight_fields = on;
-=======
         if let Some(on) = b.highlight_fields {
             self.highlight_fields = on;
->>>>>>> v0.23.2
         }
         if let Some(closed) = b.comments_panel_closed {
             self.comments_panel_closed = closed;

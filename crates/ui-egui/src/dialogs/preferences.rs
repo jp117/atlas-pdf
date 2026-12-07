@@ -847,16 +847,6 @@ impl Prefs<'_> {
         ];
         PageSpec::new("javascript", "JavaScript", rows)
     }
-<<<<<<< HEAD
-    ui.add_space(4.0);
-    crate::appearance::preferences_section_with_context(ui, app, t, ctx);
-    ui.add_space(8.0);
-    // Atlas fork: which printer each paper size goes to.
-    crate::atlas::print_rules_ui::section(ui, app, t);
-    ui.add_space(8.0);
-    reading_colours_section(ui, app, t, ctx);
-=======
->>>>>>> v0.23.2
 }
 
 #[derive(Clone, Copy, Default)]

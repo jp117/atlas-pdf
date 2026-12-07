@@ -12,24 +12,12 @@ impl PdfCraftApp {
     pub(crate) fn open_session(&self) -> Session {
         #[cfg(not(target_arch = "wasm32"))]
         {
-<<<<<<< HEAD
-            let path = |v: &crate::DocView| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(absolute);
-            // Every window's files, the main window's first (the next start opens them in one
-            // window), each file once (split view can show one document in two tabs).
-            let mut listed = std::collections::HashSet::new();
-            let files = self
-                .all_views()
-                .filter(|(_, v)| listed.insert(v.id))
-                .filter_map(|(_, v)| Some(SessionFile { path: path(v)?, page: v.current }))
-                .take(MAX_FILES)
-=======
             // PLAN: assumed `DocView::current(&self) -> usize` (pdf-canvas-w11)
             let path = |v: &crate::DocView| self.session.get(v.id).and_then(|d| d.path.as_deref()).map(session::absolute);
             let documents = self
                 .first_views()
                 .filter_map(|v| Some(SessionDocument { path: path(v)?, window: None, view: serde_json::json!({ "page": v.current() }) }))
                 .take(MAX_DOCUMENTS)
->>>>>>> v0.23.2
                 .collect();
             let active = self.active.and_then(|i| self.views.get(i)).and_then(path);
             Session { documents, active }

@@ -164,7 +164,6 @@ impl PdfCraftApp {
             after_open: request.after_open,
             recovered: request.recovered,
             then: request.then,
-            window: self.current_window(),
             display_override: None,
             ready: None,
             reopen: false,
@@ -201,14 +200,6 @@ impl PdfCraftApp {
                 waiting.extend(remaining);
                 break;
             }
-            // The open finishes in the window that asked (the current one when that window has
-            // closed); a prompt open there keeps the reply queued too, so it isn't replaced.
-            let window = if self.has_window(pending.window) { pending.window } else { self.current_window() };
-            if self.with_window(window, |app| app.modal_open()).unwrap_or(false) {
-                waiting.push(pending);
-                waiting.extend(remaining);
-                break;
-            }
             let retry = self.password_retry == Some(pending.token);
             // Startup display overrides settle in request order, including a password retry.
             if flagged_retry && !retry && pending.display_override.is_some() {
@@ -229,11 +220,7 @@ impl PdfCraftApp {
             if retry {
                 self.password_retry = None;
             }
-<<<<<<< HEAD
-            self.with_window(window, |app| app.finish_pending_open(pending, kind));
-=======
             self.finish_pending_open(ctx, pending, kind);
->>>>>>> v0.23.2
         }
         // A completion may schedule another open; preserve those requests as well as the
         // earlier waiting replies, without consuming a blocked receiver's result.
@@ -843,31 +830,17 @@ impl PdfCraftApp {
         }
     }
 
-    /// The window and document already showing the file at `path`, in any window: one file,
-    /// one tab (#2166) holds across windows.
-    pub(crate) fn window_showing(&self, path: &str) -> Option<(WindowId, DocId)> {
-        self.all_views()
-            .find(|(_, v)| self.session.get(v.id).and_then(|d| d.path.as_deref()).is_some_and(|p| same_file(p, path)))
-            .map(|(w, v)| (w, v.id))
-    }
-
-    /// Bring `doc` to the front in window `window` (and the window to the front).
-    pub(crate) fn show_doc_in(&mut self, window: WindowId, doc: DocId) {
-        self.with_window(window, |a| {
-            if let Some(i) = a.views.iter().position(|v| v.id == doc) {
-                a.active = Some(i);
-            }
-        });
-        if window != self.current_window() {
-            self.queue_window_op(WindowOp::Focus(window));
-        }
+    /// The tab already showing the file at `path` (the same path, or one that names the same
+    /// file once made absolute).
+    pub(crate) fn tab_showing(&self, path: &str) -> Option<usize> {
+        self.views.iter().position(|v| self.session.get(v.id).and_then(|d| d.path.as_deref()).is_some_and(|p| same_file(p, path)))
     }
 
     /// Open a file from a recent list: focus the tab already showing it, else open it (File ▸
     /// Open Recent and the Home view's list share this).
     pub fn open_recent(&mut self, path: &str) {
-        if let Some((window, doc)) = self.window_showing(path) {
-            self.show_doc_in(window, doc);
+        if let Some(i) = self.tab_showing(path) {
+            self.active = Some(i);
         } else {
             #[cfg(not(target_arch = "wasm32"))]
             self.open_path(path);
@@ -930,39 +903,21 @@ impl PdfCraftApp {
         display_override: Option<(canvas::PageDisplay, bool)>,
         target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
     ) -> OpenOutcome {
-        // One file, one tab (#2166), in whichever window: a file that is open already comes to
-        // the front instead, and the tool it was opened for runs on it there. One still being
-        // opened is left to that.
-        if let Some((window, doc)) = self.window_showing(path) {
+        // One file, one tab (#2166): a file that is open already comes to the front instead,
+        // and the tool it was opened for runs on it. One still being opened is left to that.
+        if let Some(i) = self.tab_showing(path) {
             self.startup_superseded = true;
-            self.show_doc_in(window, doc);
+            self.active = Some(i);
             if let Some((layout, continuous)) = display_override
-                && let Some(view) = self.views.iter_mut().find(|view| view.id == doc)
+                && let Some(view) = self.views.get_mut(i)
             {
-<<<<<<< HEAD
-                view.set_display(layout, continuous);
-                self.launch_display_target = Some(doc);
-=======
                 (view.view.display, view.view.continuous) = (layout, continuous);
                 self.launch_display_target = Some(view.id);
->>>>>>> v0.23.2
             }
             if let Some(destination) = after_open {
-                self.with_window(window, |a| {
-                    if let Some(i) = a.views.iter().position(|v| v.id == doc) {
-                        a.apply_destination_at(i, destination);
-                    }
-                });
+                self.apply_destination_at(i, destination);
             }
-<<<<<<< HEAD
-            if let Some(command) = then {
-                self.with_window(window, |a| {
-                    a.execute(command);
-                });
-            }
-=======
             self.attach_tab_to_target_group(i, target_group);
->>>>>>> v0.23.2
             return OpenOutcome::Focused;
         }
         if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {

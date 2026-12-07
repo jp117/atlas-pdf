@@ -383,6 +383,11 @@ impl PdfCraftApp {
         }
     }
 
+    /// The tabs, one per document (the last session lists each file once).
+    pub(crate) fn first_views(&self) -> impl Iterator<Item = &crate::DocView> {
+        self.views.iter().enumerate().filter(|(i, v)| !self.views.iter().take(*i).any(|w| w.id == v.id)).map(|(_, v)| v)
+    }
+
     /// Whether closing tab `index` asks about unsaved changes first: the document's changes are
     /// asked about by its last tab only (another tab of it keeps them open); typing a tab holds
     /// of its own, by that tab.

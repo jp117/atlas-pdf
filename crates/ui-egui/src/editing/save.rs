@@ -156,94 +156,6 @@ impl PdfCraftApp {
         // The restored content is not a redacted copy: propose the name without `_Redacted`, so
         // the dialog's default is not the redacted file.
         let name = if unredacted && !redacted { unredacted_file_name(&name) } else { name };
-<<<<<<< HEAD
-        let target = if not_delivered || unredacted { SaveTarget::As } else { target };
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let doc_path = path.clone();
-            let destination = match (target, path, &self.save_override) {
-                (_, _, Some(p)) => p.clone(),
-                // An email attachment's temporary copy is no place to keep work: ask, as for a new
-                // document (`is_mail_temp_copy`).
-                // Neither is a path read back from a recovery sidecar until a save confirms it:
-                // anyone who can write the recovery folder can name any file there (#3923).
-                (SaveTarget::InPlace, Some(p), _) if !is_mail_temp_copy(&p) && !self.recovered_paths.contains(&id) => p,
-                _ => {
-                    let name = if name.to_ascii_lowercase().ends_with(".pdf") { name } else { format!("{name}.pdf") };
-                    let dialog = rfd::AsyncFileDialog::new().add_filter_any_case("PDF", &["pdf"]).set_file_name(name);
-                    let dialog = in_document_folder(dialog, doc_path.as_deref());
-                    // The bytes are taken once the user has chosen, so edits made meanwhile are saved too.
-                    // The choice runs with the state of the window that asked (`process_picked`),
-                    // so the save, and the close that follows it, happen there.
-                    self.ask_one(crate::pickers::Ask::Save(dialog), None, move |app, dest| {
-                        // An Apply redactions or an Undo of one while the dialog was open makes the
-                        // name it proposed wrong: ask again with the name for the current content.
-                        let asked = (redacted, unredacted);
-                        let changed = |v: &crate::DocView| v.id == id && (v.redactions_applied > 0, restores_saved_redactions(v)) != asked;
-                        if let Some(index) = app.views.iter().position(changed) {
-                            app.save_then(index, SaveTarget::As, after);
-                            return;
-                        }
-                        app.save_doc_to_then(id, &dest.to_string_lossy(), target, Box::new(after));
-                    });
-                    return false;
-                }
-            };
-            self.save_doc_to_then(id, &destination, target, Box::new(after))
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = path;
-            if !self.flatten_fill_sign_for_save(id) {
-                return false;
-            }
-            self.run_document_actions(id, pdfcraft_engine::js::DocumentScriptEvent::WillSave);
-            let bytes = match self.session.save_bytes(id) {
-                Ok(b) => b,
-                Err(e) => {
-                    self.notify_fmt("Couldn't save {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
-                    return false;
-                }
-            };
-            // An embedding page that asked for saves (`?host=parent`) gets the bytes; otherwise
-            // the browser downloads them.
-            let to_host = self.host_save.is_some();
-            let delivered = match &self.host_save {
-                Some(save) => save(&name, &bytes, matches!(target, SaveTarget::As)),
-                None => download(&name, &bytes),
-            };
-            match delivered {
-                Ok(()) => {
-                    // As the native save does: what was saved isn't asked about again (#2149).
-                    if self.session.mark_saved(id, bytes, None).is_ok() {
-                        self.placed_signatures.remove(&id);
-                    }
-                    if let Some(doc) = self.session.get(id)
-                        && let Some(view) = self.views.get_mut(index)
-                    {
-                        view.document_changed(&doc.info);
-                        // `redactions_applied` stays set: the document keeps its name here, so
-                        // later downloads are named after the redacted copy too.
-                        view.redactions_downloaded = view.redactions_applied;
-                    }
-                    // The host reports where the file went (and any failure) itself.
-                    if !to_host {
-                        self.notify_fmt("Downloaded {name}", &[("name", &name)]);
-                    }
-                    after(self);
-                    true
-                }
-                Err(e) if to_host => {
-                    self.notify_fmt("Couldn't save {name}: {e}", &[("name", &name), ("e", &e)]);
-                    false
-                }
-                Err(e) => {
-                    self.notify_fmt("Couldn't download {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
-                    false
-                }
-            }
-        }
-=======
         // A path read back from a recovery sidecar is not written until a save confirms it:
         // anyone who can write the recovery folder can name any file there (#3923). An email
         // attachment's temporary copy asks too: that is the flow's own rule.
@@ -260,7 +172,6 @@ impl PdfCraftApp {
             browser: None,
         };
         self.start_save(ctx, pending, name, path, saved, target)
->>>>>>> v0.23.2
     }
 
     /// Hands the save to the framework's save flow: the picker, the changed-on-disk question, then the write.

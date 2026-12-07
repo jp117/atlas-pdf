@@ -147,7 +147,7 @@ impl PdfCraftApp {
         let mark = if dirty { " •" } else { "" };
         let titled = |name: Option<String>| {
             name.or_else(|| self.combine_showing().then(|| tl!("Combine files").to_owned()))
-                .map_or_else(|| pdfcraft_atlas::brand::APP_NAME.to_owned(), |name| format!("{name}{mark} — {}", pdfcraft_atlas::brand::APP_NAME))
+                .map_or_else(|| "PdfCraft".to_owned(), |name| format!("{name}{mark} — PdfCraft"))
         };
         let title = titled(front.and_then(|i| crate::canvas::tab_label(self, i)));
         // The web page's title is what an embedding host reads to tell which file opened, so it
@@ -352,15 +352,9 @@ impl PdfCraftApp {
             fill_text_border_color: None,
             fill_text_border_shape: pdfcraft_engine::BorderShape::Rectangle,
             fill_text_default: fill_sign::TextBorder::NONE,
-<<<<<<< HEAD
-            dialog: None,
-            update_source: None,
-            updates: updates::Updates::default(),
-=======
             #[cfg(not(target_arch = "wasm32"))]
             updater,
             startup_check: false,
->>>>>>> v0.23.2
             printer_source: None,
             options_source: None,
             default_paper_source: None,
@@ -415,29 +409,12 @@ impl PdfCraftApp {
             pinned_tools: Vec::new(),
             script_messages: std::collections::VecDeque::new(),
             script_messages_dropped: 0,
-<<<<<<< HEAD
-            toast_dropped: 0,
-            integrated_titlebar: false,
-            titlebar_lights_right: None,
-            window_controls: None,
-            system_title_bar: false,
-            windows: Vec::new(),
-            root_state: None,
-            current_window: WindowId::ROOT,
-            focused_window: WindowId::ROOT,
-            next_window_id: 1,
-            window_ops: Vec::new(),
-            window_geometry: Default::default(),
-            window_icon: None,
-            tab_drag: None,
-=======
             script_shown: None,
             posted_notices: Vec::new(),
             last_edit_refusal: None,
             notices: craft::ui::notices::NoticeCenter::new(),
             progress_requests: Vec::new(),
             progress_cards: Default::default(),
->>>>>>> v0.23.2
             password_prompt: None,
             unlock_prompt: None,
             screen_mode: Default::default(),
@@ -537,14 +514,6 @@ impl PdfCraftApp {
             export_status: None,
             signature: None,
             initials: None,
-<<<<<<< HEAD
-            signature_draft: Default::default(),
-            signature_preview: None,
-            atlas: Default::default(),
-            signature_photo: None,
-            saved_signature_previews: [None, None],
-=======
->>>>>>> v0.23.2
             sign_graphic: sign_ui::SignGraphic::Name,
             comment_props: None,
             redact_prefs: RedactPrefs::default(),
@@ -655,22 +624,8 @@ impl PdfCraftApp {
     pub(crate) fn covers_pages(&self) -> bool {
         // Full screen draws the page alone: not the palette, nor the OCR Verify screen it was
         // entered over. Dialogs and prompts show there too.
-<<<<<<< HEAD
-        let shown = !(self.full_screen && self.active.is_some());
-        let ocr = self.ocr_verify.open && self.ocr_verify_here();
-        self.modal_open() || self.pending_full_screen.is_some() || self.updates.prompt_open() || (self.palette_open || ocr) && shown
-    }
-
-    /// Atlas fork: the OCR Verify screen is the app's, not a window's (tabs across windows). While
-    /// it holds a run or a reading it belongs to the window showing that document, otherwise to
-    /// the focused window. Only that window shows it, and only that window may put it away.
-    pub(crate) fn ocr_verify_here(&self) -> bool {
-        let doc = self.ocr_verify.doc.filter(|&doc| self.ocr_verify.holds_reading_of(doc) && self.window_of_doc(doc).is_some());
-        doc.map_or(self.current_window == self.focused_window, |doc| self.views.iter().any(|v| v.id == doc))
-=======
         let shown = !(self.screen_mode.body_only() && self.active.is_some());
         self.modal_open() || self.prompts.full_screen.is_some() || (self.palette_open || self.ocr_verify.open) && shown
->>>>>>> v0.23.2
     }
 
     /// A dialog or prompt is open over the window: the keyboard is its own, and nothing may act
@@ -836,13 +791,7 @@ impl PdfCraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_script_dialog(ctx);
-<<<<<<< HEAD
-        #[cfg(not(target_arch = "wasm32"))]
-        self.window_state.repair(ctx);
-        // Notices raised outside `ui` (opened files, OS events, the control channel) translate too.
-=======
         // Notices raised outside `ui` (opened files, the control channel) translate too.
->>>>>>> v0.23.2
         let lang = i18n::Lang::from_pref(&self.language);
         i18n::set_current(lang);
         self.apply_status_captions(lang);
@@ -850,141 +799,6 @@ impl PdfCraftApp {
         // follows the interface language until one is picked (#5303).
         pdfcraft_engine::dates::use_form_date_language(self.session.date_language().unwrap_or(lang.code()));
         #[cfg(not(target_arch = "wasm32"))]
-<<<<<<< HEAD
-        if let Some(worker) = &self.open_worker {
-            worker.set_context(ctx);
-        }
-        self.check_restored_recent();
-        // Chinese wants its own faces before the Japanese ones (one baseline per line).
-        let cjk = theme::CjkPreference::for_language(lang.code());
-        if !self.styled {
-            egui_extras::install_image_loaders(ctx);
-            theme::install_fonts_for(ctx, cjk);
-            self.fonts_cjk = cjk;
-            theme::apply(ctx, self.theme);
-            self.styled = true;
-        } else {
-            self.fonts_ready = true;
-            if cjk != self.fonts_cjk {
-                // Same family names as before, so named fonts stay valid while the new set loads.
-                theme::install_fonts_for(ctx, cjk);
-                self.fonts_cjk = cjk;
-            }
-        }
-        self.sync_theme(ctx);
-        let native = ctx.native_pixels_per_point().unwrap_or(1.0);
-        ui_scale::sync(ctx, ui_scale::zoom(self.ui_scale, self.system_text_scale, native), &mut self.ui_scale_applied);
-        // Also done in `raw_input_hook`, before input; here for hosts that don't call the hook.
-        self.scroll_speed.set_line_speed(ctx);
-        // Motion reads this frame's wheel input, so it begins in `ui`, in a known UI phase:
-        // `logic` also runs alone while hidden, where the input events and time are stale.
-        // Window changes asked for since the last frame's passes (by a command, say).
-        self.apply_window_ops(ctx);
-        self.track_window(WindowId::ROOT, ctx, None);
-        // What belongs to no window in particular lands in the window that has the focus.
-        let focused = self.focused_window;
-        if self.with_window(focused, |app| app.global_logic(ctx)).is_none() {
-            self.global_logic(ctx);
-        }
-        self.guard_quit(ctx);
-        // macOS: quit through `terminate:` instead of dropping the window (Touch Bar crash, #1136).
-        #[cfg(target_os = "macos")]
-        craft_quit::on_close_request(ctx);
-        // The main window's own share of the frame; the other windows get theirs in their passes.
-        self.window_logic(ctx, false);
-    }
-
-    fn ui_unguarded(&mut self, ui: &mut egui::Ui) {
-        #[cfg(test)]
-        self.injected_panic(crate::frame_guard::FramePart::Ui);
-        self.draw_window(ui);
-        let ctx = ui.ctx().clone();
-        self.show_child_windows(&ctx);
-        // Window changes asked for during the passes, now that no window is being drawn.
-        self.apply_window_ops(&ctx);
-        crate::atlas::page_drop::apply(self, &ctx); // Atlas fork: pages dragged to another window's Pages panel.
-    }
-}
-
-impl PdfCraftApp {
-    /// The frame's work that belongs to no window in particular: files arriving, background
-    /// work finishing, the control channel, watched files. Runs once per frame with the focused
-    /// window's state, so a file opened from a picker or the command line shows up there.
-    fn global_logic(&mut self, ctx: &egui::Context) {
-        #[cfg(not(target_arch = "wasm32"))]
-        self.poll_pending_opens();
-        #[cfg(not(target_arch = "wasm32"))]
-        self.poll_pending_destinations();
-        #[cfg(not(target_arch = "wasm32"))]
-        self.show_reveal_errors();
-        // Remember user work even if its tab is subsequently closed or Home is selected.
-        self.startup_superseded |= !self.views.is_empty() || self.combine_showing() || self.dialog.is_some() || self.password_prompt.is_some();
-        #[cfg(target_arch = "wasm32")]
-        self.process_signature_images();
-        let arrived: Vec<(String, Vec<u8>)> = self.inbox.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
-        for (name, bytes) in arrived {
-            if let Err(e) = self.open_bytes(&name, None, bytes) {
-                self.notify_fmt("Couldn't open {name}: {e}", &[("name", &name), ("e", &e.to_string())]);
-            }
-        }
-        // Don't replace a pending prompt or import. A startup file may need its own password
-        // prompt, so its bytes stay queued until the current interaction finishes.
-        #[cfg(not(target_arch = "wasm32"))]
-        let opening = !self.pending_opens.is_empty() || !self.deferred_opens.is_empty();
-        #[cfg(target_arch = "wasm32")]
-        let opening = false;
-        if !opening
-            && self.password_prompt.is_none()
-            && self.image_import.is_none()
-            && self.dialog.is_none()
-            && self.close_request.is_none()
-            && self.pending_link.is_none()
-            && self.pending_remote_link.is_none()
-        {
-            let startup = self.startup_inbox.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
-            for (name, bytes) in startup {
-                let activate = !self.startup_superseded;
-                if let Err(e) = self.open_bytes_with_focus(&name, None, bytes, activate) {
-                    self.notify_fmt("Couldn't open {name}: {e}", &[("name", &name), ("e", &e)]);
-                }
-            }
-        }
-        let failed: Vec<(String, String)> = self.failed_inbox.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
-        for (name, e) in failed {
-            self.notify_fmt("Couldn't open {name}: {e}", &[("name", &name), ("e", &e)]);
-        }
-        let os_events = self.os_events.as_mut().map(|poll| poll()).unwrap_or_default();
-        for e in os_events {
-            match e {
-                #[cfg(not(target_arch = "wasm32"))]
-                OsEvent::Open(paths) => {
-                    paths.iter().for_each(|p| {
-                        self.open_path(p);
-                    });
-                    // Files handed to the running app (Finder, or another launch): bring its
-                    // window to the front, also when minimized or full screen on another Space.
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                // Combine from File Explorer's PDF menu, also handed to the running app: the dialog
-                // it opens has to be seen, so the window comes to the front as for Open.
-                #[cfg(not(target_arch = "wasm32"))]
-                OsEvent::Combine(paths) => {
-                    self.combine_paths(&paths);
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                #[cfg(target_arch = "wasm32")]
-                OsEvent::Open(_) | OsEvent::Combine(_) => {}
-                // Like closing the window: `guard_quit` asks about unsaved changes.
-                OsEvent::Quit => ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close),
-            }
-        }
-        if let Some(mut control) = self.control.take() {
-            control.tick(ctx, self);
-            self.control = Some(control);
-        }
-=======
         {
             self.poll_pending_opens(ctx);
             self.poll_pending_destinations();
@@ -1010,14 +824,12 @@ impl PdfCraftApp {
         }
         self.script_tick(ctx);
         self.control_logic(ctx);
->>>>>>> v0.23.2
         self.autosave_tick(ctx, web_time::Instant::now());
-        // Reload documents whose files a build rewrote (#431), in whichever window they are.
+        // Reload documents whose files a build rewrote (#431).
         #[cfg(not(target_arch = "wasm32"))]
         self.watch_files(ctx);
         if self.host_dirty.is_some() {
-            // An OCR review not yet accepted or rejected is work the page would lose, too (in
-            // any window).
+            // An OCR review not yet accepted or rejected is work the page would lose, too.
             let dirty = self.work_at_risk();
             if let Some(report) = self.host_dirty.as_mut() {
                 report(dirty);
@@ -1027,96 +839,6 @@ impl PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         craft::quit::web::hold_leave(self.work_at_risk());
         self.poll_print();
-<<<<<<< HEAD
-        self.poll_export();
-        self.auto_ocr_scanned_page();
-        self.poll_ocr();
-        self.poll_optimize();
-        self.poll_scan_clean();
-        self.poll_action();
-        // The OCR Verify screen's worker may have finished while no frame was drawn.
-        if self.ocr_verify.phase == workflows::ocr_verify::Phase::Running {
-            workflows::ocr_verify::with_state(self, workflows::ocr_verify::OcrVerify::poll);
-        }
-        // A run or re-read asked for while the web build downloaded the models starts when they land.
-        #[cfg(target_arch = "wasm32")]
-        if self.ocr_verify.awaiting_models.is_some() {
-            workflows::ocr_verify::with_state(self, workflows::ocr_verify::OcrVerify::poll_models);
-        }
-        // So may a page or region re-read's worker.
-        if self.ocr_verify.reread.is_some() {
-            workflows::ocr_verify::with_state(self, workflows::ocr_verify::OcrVerify::poll_reread);
-        }
-        self.process_file_requests();
-        #[cfg(not(target_arch = "wasm32"))]
-        self.process_picked();
-    }
-
-    /// One window's share of the frame's logic: its dialog, files dropped on it, the active
-    /// document's script output, its close button and its keyboard. `embedded` says the window
-    /// is drawn inside the main one (tests), whose input it shares.
-    pub(crate) fn window_logic(&mut self, ctx: &egui::Context, embedded: bool) {
-        self.dialog_epoch();
-        // Before taking this frame's drop: the grid must be drawn once with the pointer where
-        // the files were let go before the gap is read.
-        self.finish_grid_drop(ctx);
-        // Showing a document hides the Combine files tab (which the main window keeps).
-        if self.current_window == WindowId::ROOT && self.active.is_some() {
-            self.combine_tab.focused = false;
-        }
-        if !embedded {
-            let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-            #[cfg(not(target_arch = "wasm32"))]
-            let dropped = self.drop_on_signature_pad(dropped);
-            #[cfg(not(target_arch = "wasm32"))]
-            let dropped = self.drop_on_grid(dropped, ctx);
-            // Files dropped on the Combine files tab join its list, all at once, instead of opening.
-            if self.combine_showing() && !dropped.is_empty() {
-                self.drop_into_combine(dropped, ctx);
-            } else {
-                for f in dropped {
-                    self.open_dropped(f, ctx);
-                }
-            }
-        }
-        self.present_portfolios();
-        if let Some((_, id)) = self.active_ids() {
-            let out = self.session.take_js_output(id);
-            self.handle_js(id, out);
-        }
-        // The active document's page actions and timers, in each window.
-        self.script_tick(ctx);
-        // ⌘Q in any window quits, asking about unsaved changes (`guard_quit` keeps egui's own
-        // quit shortcut off: it ignores extra Alt/Shift, including Ctrl+Alt+Q for '@').
-        let quit = ctx.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(e, egui::Event::Key { key: egui::Key::Q, pressed: true, modifiers, .. }
-                    if modifiers.matches_exact(egui::Modifiers::COMMAND))
-            })
-        });
-        if quit {
-            self.request_quit(ctx);
-        }
-        if !embedded {
-            self.guard_close_window(ctx);
-        }
-        // Shortcuts deferred last frame: the text field has taken that frame's typing since.
-        let deferred = std::mem::take(&mut self.deferred_commands);
-        // The native menu bar's clicks go to the window with the focus.
-        if self.current_window == self.focused_window {
-            self.native_menu_clicks(ctx);
-        }
-        // The input this window's menu click stands for (⌘C, Delete…), before anything reads this
-        // frame's keys.
-        self.release_menu_input(ctx);
-        // A command's chord pressed with the keyboard on the menu bar (Alt, F10) takes it off the
-        // bar, so the chord runs in the same press, the pages' as well as the registry's.
-        craft_menu::bar::leave_for_shortcut(ctx);
-        self.hotbar.close_hidden_picker(ctx, self.hotbar_hidden());
-        self.page_keys = page_keys::PageKeys::new(self.over_pages(ctx));
-        self.shortcuts(ctx);
-=======
->>>>>>> v0.23.2
         // Scrolling and group-drag previews are transient: never resume after changing tabs,
         // opening a modal/palette, or returning to a window that lost focus.
         let blocked = self.modal_open() || self.palette_open || !ctx.input(|i| i.focused);
@@ -1132,23 +854,6 @@ impl PdfCraftApp {
                 view.cancel_pointer_gestures(ctx);
             }
         }
-<<<<<<< HEAD
-        // Rename… comes back in the window showing its document (`reopen_returned_rename`).
-        self.reopen_returned_rename();
-        // Atlas fork: a preSign step is settled in the window of its document, where the Sign
-        // dialog that may still use it opens (any window once the document has closed).
-        if self.presign.is_some_and(|(doc, _)| self.window_of_doc(doc).is_none_or(|w| w == self.current_window)) {
-            self.settle_presign();
-        }
-        // Last, after everything that can open or answer the "save changes?" question, in the
-        // window with the focus, where the question opens; the native menu bar follows that
-        // window too.
-        if self.current_window == self.focused_window {
-            self.attend_save_prompt(ctx);
-            self.sync_native_menu(ctx);
-            self.sync_titles(ctx);
-        }
-=======
         self.process_pending_edits(ctx);
         self.poll_export();
         self.auto_ocr_scanned_page(ctx);
@@ -1169,12 +874,11 @@ impl PdfCraftApp {
         self.reopen_returned_rename(ctx);
         self.settle_presign(ctx);
         self.sync_titles(ctx);
->>>>>>> v0.23.2
     }
 
-    /// The current window's contents: its tab strip, mode bar, panels, document (or Home) and
-    /// dialogs. The main window's pass and every other window's pass draw through here.
-    pub(crate) fn draw_window(&mut self, ui: &mut egui::Ui) {
+    fn ui_unguarded(&mut self, ui: &mut egui::Ui) {
+        #[cfg(test)]
+        self.injected_panic(crate::frame_guard::FramePart::Ui);
         let ctx = ui.ctx().clone();
         // The preference can change the translation language immediately. Track font installation
         // separately so that the next frame also uses the new language's font order.
@@ -1198,26 +902,6 @@ impl PdfCraftApp {
         // The accessible window takes the same name, so a screen reader (AT-SPI on Linux, UIA on
         // Windows) can tell it apart (#4614). egui builds the root node afresh every pass.
         ctx.accesskit_node_builder(egui::accesskit_root_id(), |root| root.set_label(self.window_title.as_str()));
-<<<<<<< HEAD
-        if self.full_screen && self.active.is_some() {
-            // Full screen: the page on black, nothing else, as Acrobat's Full Screen Mode (Esc
-            // or ⌘L to leave).
-            egui::CentralPanel::default().frame(egui::Frame::NONE.fill(egui::Color32::BLACK)).show(ui, |ui| {
-                if let Some(i) = self.active {
-                    match compare_ui::side_by_side(self, i) {
-                        Some((old, new)) => compare_ui::compare_area(self, old, new, ui),
-                        None => canvas::document_area(self, i, ui),
-                    }
-                }
-            });
-            dialogs::show(self, &ctx);
-            // Notices too: a refused field value or a failed save must be seen in full screen.
-            self.show_progress(&ctx);
-            widgets::toast(self, &ctx);
-            self.finish_render_frame(&ctx);
-            self.finish_control_frame(&ctx);
-            return;
-=======
         // PLAN: assumed chrome::shell(&mut PdfCraftApp, &mut egui::Ui), the AppShell pass: menu bar, tab strip, mode bar, window edges and captions (pdf-chrome-w10).
         // The shell's body is the dock, whose document panel draws the page area or what takes its place
         // (`side_panels::document_view`).
@@ -1230,7 +914,6 @@ impl PdfCraftApp {
             // FitWindow and CenterWindow, once the document just opened is laid out.
             self.window_preferences_frame(&ctx);
             self.process_pending_edits(&ctx);
->>>>>>> v0.23.2
         }
         // Dialogs and notices show in full screen too: a refused field value or a failed save must be seen.
         dialogs::show(self, ui);
@@ -1242,31 +925,6 @@ impl PdfCraftApp {
         for view in &mut self.views {
             crate::canvas::organize::finish_reveal(view, &ctx);
         }
-<<<<<<< HEAD
-        // Another mode or the Home tab puts the OCR Verify screen away, as Exit does; Correct
-        // recognized text brings it back with its review as it was.
-        // Atlas fork: in the window the screen belongs to (`ocr_verify_here`).
-        let ocr_here = self.ocr_verify_here();
-        if ocr_here {
-            if self.ocr_verify.open && (self.active.is_none() || self.ocr_verify.shown_in.is_some_and(|m| m != self.mode)) {
-                self.ocr_verify.open = false;
-            }
-            self.ocr_verify.shown_in = self.ocr_verify.open.then_some(self.mode);
-        }
-        if self.ocr_verify.open && ocr_here {
-            // The OCR Verify screen takes the document area (its four panes) under the window's
-            // tabs, menus and toolbar, which stay (#6485); the palette, dialogs and notices
-            // still show above it.
-            workflows::ocr_verify::show(self, ui);
-            palette::show(self, &ctx);
-            dialogs::show(self, &ctx);
-            self.show_progress(&ctx);
-            widgets::toast(self, &ctx);
-            self.finish_render_frame(&ctx);
-            self.finish_control_frame(&ctx);
-            return;
-        }
-=======
         // A whole-document text copy read off the UI thread reaches the clipboard once its pages are read (after this
         // pass's own copies, which replace it).
         self.drain_text_copies(&ctx);
@@ -1294,44 +952,9 @@ impl PdfCraftApp {
             self.ocr_verify.open = false;
         }
         self.ocr_verify.shown_in = self.ocr_verify.open.then_some(self.mode);
->>>>>>> v0.23.2
         // Whichever way another tab came to the front, it shows instead of the expanded view.
         if self.all_tools_full && self.all_tools_tab != self.shown_tab() {
             self.all_tools_full = false;
         }
-<<<<<<< HEAD
-        if !hidden.window_ui {
-            side_panels::show(self, ui);
-        }
-        let t = theme::Tokens::get(&ctx);
-        egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.pasteboard)).show(ui, |ui| {
-            if self.mode == Mode::AllTools && self.all_tools_full && !hidden.window_ui {
-                all_tools_ui::show(self, ui);
-            } else {
-                panes::page_area(self, ui);
-            }
-        });
-        // FitWindow and CenterWindow, once the document just opened is laid out.
-        self.window_preferences_frame(&ctx);
-        self.process_pending_edits();
-        palette::show(self, &ctx);
-        dialogs::show(self, &ctx);
-        self.show_progress(&ctx);
-        widgets::toast(self, &ctx);
-        self.finish_render_frame(&ctx);
-        self.finish_control_frame(&ctx);
-    }
-
-    /// Screenshots are issued only after a settled pass that really drew the window: the main
-    /// one, which the control channel shows.
-    fn finish_control_frame(&mut self, ctx: &egui::Context) {
-        if self.current_window == crate::windows::WindowId::ROOT
-            && let Some(mut control) = self.control.take()
-        {
-            control.finish_frame(ctx, self);
-            self.control = Some(control);
-        }
-=======
->>>>>>> v0.23.2
     }
 }

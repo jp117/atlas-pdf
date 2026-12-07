@@ -140,12 +140,6 @@ fn layer_options_reset_to_initial_visibility() {
     assert_eq!(doc.can_undo(), None, "nor is it an edit to undo");
 }
 
-<<<<<<< HEAD
-// Atlas fork: PdfCraft's test of its Layers panel drawing the `/Order` tree (ISO 32000-2 Table 99)
-// is left out. Atlas PDF's panel groups layers by trade or by drawing (`atlas::layers_panel`) and
-// lists every layer; `pdfcraft-render`'s `the_layers_panel_presents_the_order_tree` still checks
-// the tree it is given.
-=======
 /// ISO 32000-2 Table 99 `/Order`: the Layers panel shows the tree it gives, a leading text
 /// string as a label, and not the groups it leaves out, which still draw in their state. Without
 /// `/Order` it presents none.
@@ -170,4 +164,3 @@ fn the_layers_panel_shows_the_order_tree() {
     assert!(h.query_by_label("Red").is_none() && h.query_by_label("Green").is_none(), "no /Order: none presented");
     h.get_by_label("This document lists no layers to show.");
 }
->>>>>>> v0.23.2

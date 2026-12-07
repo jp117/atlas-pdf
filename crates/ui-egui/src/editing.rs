@@ -95,8 +95,6 @@ fn select_after_edit(
                 view.session.comments.open_editor(a.page, n, String::new());
             }
         }
-        // Atlas fork: a new takeoff box stays unselected, so the next drag draws.
-        Edit::AddTakeoffMark(_) => view.comments.clear_selection(),
         // Markup on a text selection across pages (marked so when it was made,
         // [`crate::DocView::selection_marks_edit`]; other batches of comments, such as Redact's
         // page range or search, are not) is followed up as one markup is: on the page the
@@ -1151,29 +1149,14 @@ impl PdfCraftApp {
 
     /// Whether tab `index` has work that isn't saved: edits, or form typing not committed yet.
     pub(crate) fn has_unsaved_work(&self, index: usize) -> bool {
-        self.views.get(index).is_some_and(|v| self.view_has_unsaved_work(v))
-    }
-
-    /// Whether any document in any window has unsaved work (the quit guard, the host's dirty
-    /// flag).
-    pub fn any_unsaved_work(&self) -> bool {
-        self.all_views().any(|(_, v)| self.view_has_unsaved_work(v))
-    }
-
-    /// [`Self::has_unsaved_work`] for a view that need not be the current window's.
-    pub(crate) fn view_has_unsaved_work(&self, v: &crate::DocView) -> bool {
-        self.session.get(v.id).is_some_and(|doc| doc.dirty) || self.view_has_unsaved_typing(v)
+        self.views.get(index).and_then(|v| self.session.get(v.id)).is_some_and(|doc| doc.dirty) || self.has_unsaved_typing(index)
     }
 
     /// Whether tab `index` holds work of its own that isn't in its document yet: form typing not
     /// committed, an edit waiting, text being typed. (The document's own edits are shared with
     /// any other tab of it, in split view.)
     pub(crate) fn has_unsaved_typing(&self, index: usize) -> bool {
-        self.views.get(index).is_some_and(|v| self.view_has_unsaved_typing(v))
-    }
-
-    /// [`Self::has_unsaved_typing`] for a view that need not be the current window's.
-    fn view_has_unsaved_typing(&self, v: &crate::DocView) -> bool {
+        let Some(v) = self.views.get(index) else { return false };
         let Some(doc) = self.session.get(v.id) else { return false };
         v.session.pending_edit.is_some()
             || v.session.content.blocked().is_some()
@@ -1296,8 +1279,6 @@ fn one_page_changed(
 fn comment_page(edit: &Edit) -> Option<usize> {
     match edit {
         Edit::AddAnnotation(a) => Some(a.page),
-        Edit::AddTakeoffMark(m) => Some(m.page),
-        Edit::UpdateTakeoffMark { page, .. } => Some(*page),
         Edit::DeleteAnnotation { page, .. }
         | Edit::SetAnnotationContents { page, .. }
         | Edit::ReplyToAnnotation { page, .. }

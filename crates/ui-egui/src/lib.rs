@@ -9,9 +9,6 @@
 // The settings object in `persist` is one `json!` literal past the default limit of 128.
 #![recursion_limit = "256"]
 
-<<<<<<< HEAD
-use crate::control::Host as _;
-=======
 /// PdfCraft as craft-update knows it, with its 128 px icon and accent colour: the update
 /// prompt shows both, and an AppImage's menu entry gets the icon.
 #[cfg(not(target_arch = "wasm32"))]
@@ -23,7 +20,6 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
 
 /// PdfCraft as the framework's services know it (the host, About, recovery).
 pub const APP_INFO: craft::host::AppInfo = craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: env!("CARGO_PKG_VERSION") };
->>>>>>> v0.23.2
 
 /// Translate an English UI string into the current language (see [`i18n`]).
 macro_rules! tl {
@@ -60,9 +56,6 @@ mod editing;
 mod home;
 mod hotbar;
 mod panels;
-// Atlas fork: takeoff tools and panels.
-mod atlas;
-pub use atlas::print_routing::{JobRow, PrintRouting};
 pub mod panes;
 pub mod tab_group;
 pub use print_ui::{
@@ -87,19 +80,11 @@ pub use canvas::DocView;
 /// 1440-wide screen at 150 % scaling, the tightest common half-screen split on Windows; the mode
 /// bar, tab strip and notice bars adapt below the old 820 minimum (#1913).
 pub const MIN_WINDOW_SIZE: [f32; 2] = [480.0, 520.0];
-<<<<<<< HEAD
-pub use editing::{CloseRequest, SaveTarget};
-pub use files::{ExtractDraft, FilePurpose, FileRequest, RotateDraft, SplitDraft, SplitMode, SplitPlan};
-pub use recovery::{AUTOSAVE_SECS, RecoveryMeta, RecoveryStore, default_dictionary_dir};
-use theme::{ThemeKind, ThemePreference};
-pub use windows::{WindowId, WindowOp};
-=======
 pub use dialogs::properties::PropsTab;
 pub use editing::SaveTarget;
 pub use files::{ExtractOptions, FilePurpose, SplitPlan};
 pub use recovery::AUTOSAVE_SECS;
 pub use workflows::js_dialogs::JsDialog;
->>>>>>> v0.23.2
 pub use workflows::ocr_verify::{OcrVerify, Phase};
 
 mod app;
@@ -117,7 +102,6 @@ mod platform;
 mod script_dialog;
 mod state;
 mod tools;
-pub mod windows;
 mod workflows;
 
 pub(crate) use app::same_file;
@@ -215,15 +199,8 @@ struct PendingOpen {
     after_open: Option<pdfcraft_render::RemoteDestination>,
     recovered: Option<craft::platform::autosave::RecoveryEntry>,
     then: Option<&'static str>,
-<<<<<<< HEAD
-    /// The window the open was asked in: its tab goes there, whichever window is focused by then.
-    window: WindowId,
-    display_override: Option<(canvas::PageLayout, bool)>,
-    /// A reply taken from `receiver` and kept back for later (a password prompt waiting for an
-=======
     display_override: Option<(craft::pages::PageDisplay, bool)>,
     /// An answer taken from the queue and kept back for later (a password prompt waiting for an
->>>>>>> v0.23.2
     /// earlier file's password retry).
     ready: Option<open_worker::ResultKind>,
     /// Reopen Closed Tab asked for it: its closed-tab entry goes once it has opened, and stays when it fails.
@@ -415,19 +392,11 @@ pub struct PdfCraftApp {
     /// The border new Fill & Sign text starts each launch with, kept across launches: what Make
     /// Current Properties Default last took from typed text (none at first).
     pub fill_text_default: fill_sign::TextBorder,
-<<<<<<< HEAD
-    pub dialog: Option<Dialog>,
-    /// How to ask for the latest release (the desktop app sets it; see `updates`). Atlas fork:
-    /// kept in place of craft-update, which updates to PdfCraft's releases.
-    pub update_source: Option<updates::UpdateSource>,
-    pub(crate) updates: updates::Updates,
-=======
     /// The update check, its prompt and the self-update.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) updater: craft::update::updater::Updater,
     /// The desktop app asks for a newer release once it has started (Preferences permitting).
     pub(crate) startup_check: bool,
->>>>>>> v0.23.2
     /// Lists the Print dialog's printers in the background (the desktop app sets it; see
     /// [`PrinterSource`]).
     pub printer_source: Option<PrinterSource>,
@@ -548,39 +517,6 @@ pub struct PdfCraftApp {
     pub script_messages: std::collections::VecDeque<pdfcraft_engine::js::Message>,
     /// Form script messages the waiting queue had no room for, since a notice last said how many.
     pub script_messages_dropped: u64,
-<<<<<<< HEAD
-    /// The left-out count the toast is saying now ([`Self::next_script_message`]): put back to be
-    /// said again if another notice replaces the toast before it has been shown its time.
-    pub toast_dropped: u64,
-    /// Whether the macOS title bar is drawn by us (traffic lights over our tab strip).
-    pub integrated_titlebar: bool,
-    /// Whether AppKit put those traffic lights at the right end of the title bar, as it does when
-    /// the system language is right-to-left (`None` until a window has said).
-    pub titlebar_lights_right: Option<bool>,
-    /// Set when the desktop leaves the window frame to the app (GNOME on Wayland): the tab strip
-    /// carries these window buttons and the window's edges resize it.
-    pub window_controls: Option<window_controls::Layout>,
-    /// Preferences ▸ Use system title bar: where `window_controls` is set, give the window back
-    /// winit's frame instead of drawing the header bar (#1001).
-    pub system_title_bar: bool,
-    /// The windows besides the main one, in the order they opened (see [`windows`]).
-    pub(crate) windows: Vec<windows::WindowSlot>,
-    /// The main window's state while another window is current.
-    root_state: Option<windows::WindowState>,
-    /// The window whose state the app fields hold (the one being drawn; the main window
-    /// between frames).
-    current_window: WindowId,
-    /// The window that has the keyboard focus.
-    focused_window: WindowId,
-    next_window_id: u32,
-    window_ops: Vec<WindowOp>,
-    /// Where each window is on screen, for dragging tabs between windows.
-    window_geometry: std::collections::HashMap<WindowId, windows::WindowGeometry>,
-    /// The icon the extra windows open with (the main window's comes from the desktop app).
-    pub window_icon: Option<std::sync::Arc<egui::IconData>>,
-    /// A document tab being dragged out of a strip or between windows.
-    pub(crate) tab_drag: Option<windows::TabDrag>,
-=======
     /// The form script message a notice shows now, drawn with its title and icon (#4293).
     pub(crate) script_shown: Option<js_ui::ScriptShown>,
     /// The notices posted since the last pass, which `notices::show` hands to the toast service.
@@ -593,7 +529,6 @@ pub struct PdfCraftApp {
     pub(crate) progress_requests: Vec<notices::ProgressRequest>,
     /// The progress card of each background job that shows one.
     pub(crate) progress_cards: std::collections::HashMap<crate::notices::ProgressKey, craft::ui::runtime::toast::ToastId>,
->>>>>>> v0.23.2
     pub password_prompt: Option<PasswordPrompt>,
     /// Whole-document text copies (#2639) reading their pages off the UI thread.
     pub(crate) text_copies: Queue<DocId, String>,
@@ -792,28 +727,12 @@ pub struct PdfCraftApp {
     /// Export dialog settings.
     pub export_draft: export_ui::ExportDraft,
     /// A running export's progress.
-<<<<<<< HEAD
-    export_status: Option<export_ui::ExportStatus>,
-    /// The saved Fill & Sign signature and initials (drawn or typed).
-    pub signature: Option<fill_sign::SavedSig>,
-    pub initials: Option<fill_sign::SavedSig>,
-    /// The Create signature / initials dialog, and its typed preview.
-    pub signature_draft: fill_sign::SigDraft,
-    pub(crate) signature_preview: Option<(fill_sign::SavedSig, egui::TextureHandle)>,
-    /// Atlas fork: takeoff state.
-    pub(crate) atlas: atlas::AtlasState,
-    /// The Scan tab's photo, keyed by its version.
-    pub(crate) signature_photo: Option<(u64, egui::TextureHandle)>,
-    pub(crate) saved_signature_previews: [Option<(fill_sign::SavedSig, egui::TextureHandle)>; 2],
-    /// What visible digital signatures show on their left, and its preview in Sign as.
-=======
     export_status: Option<std::sync::Arc<JobCount>>,
     pub(crate) export_jobs: export_ui::ExportJobs,
     /// The saved Fill & Sign signature and initials (drawn, typed or an image).
     pub signature: Option<craft::review::SavedSignature>,
     pub initials: Option<craft::review::SavedSignature>,
     /// What visible digital signatures show on their left.
->>>>>>> v0.23.2
     pub sign_graphic: sign_ui::SignGraphic,
     /// The Comment Properties dialog, while it is open.
     pub comment_props: Option<comment_props::CommentPropsDialog>,

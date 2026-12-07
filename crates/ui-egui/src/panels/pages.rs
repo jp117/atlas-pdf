@@ -130,16 +130,10 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             target = None;
         }
     }
-<<<<<<< HEAD
-    crate::atlas::page_drop::panel(ui, t, view.id, &rows, editable && !modal); // Atlas fork: pages from another window land here.
-    page_drag(ui, t, view, &rows, dropped);
-    file_drop(ui, t, view, &rows, editable && !modal);
-=======
     // PLAN: the open menu's target is egui temp data; the panel's component memory would hold it (as `history.rs`
     // does) once pdf-chrome-w13 passes the body its `BodyCx`.
     ui.data_mut(|d| d.insert_temp(menu_id, target));
     result
->>>>>>> v0.23.2
 }
 
 /// Ask before deleting the selection (or the current page) of a document of `n` pages whose
@@ -153,112 +147,5 @@ fn delete_pages(view: &mut crate::DocView, n: usize, generation: u64) {
     if pages.is_empty() || pages.len() >= n {
         return;
     }
-<<<<<<< HEAD
-    // Deleted pages before it shift it up; if it was deleted itself, the page after the deleted
-    // run lands where it was (or the last page, when the deletion ran to the end).
-    let before = pages.iter().filter(|p| **p < view.current).count();
-    view.current = view.current.saturating_sub(before).min(n.saturating_sub(pages.len() + 1));
-    view.clear_page_selection(None);
-    view.pending_edit = Some(pdfcraft_engine::Edit::DeletePages { pages });
-}
-
-/// The gap (0 = before the first page, n = after the last) the pointer points at in the Pages
-/// panel, whose thumbnails are `rows`, top to bottom.
-fn panel_gap(rows: &[Rect], y: f32) -> Option<usize> {
-    let (i, r) = rows.iter().enumerate().min_by(|(_, a), (_, b)| (a.center().y - y).abs().total_cmp(&(b.center().y - y).abs()))?;
-    Some(if y < r.center().y { i } else { i + 1 })
-}
-
-/// Where page `p` goes when `moving` (sorted) move to `to` (counted without them).
-fn moved_index(p: usize, moving: &[usize], to: usize) -> usize {
-    match moving.iter().position(|m| *m == p) {
-        Some(k) => to + k,
-        None => {
-            let rest = p.saturating_sub(moving.iter().filter(|m| **m < p).count());
-            if rest >= to { rest + moving.len() } else { rest }
-        }
-    }
-}
-
-/// While thumbnails are dragged: a bar on the gap they would go to, the page count by the
-/// pointer, and scrolling near the panel's edges. On release, queue the move.
-fn page_drag(ui: &mut egui::Ui, t: &Tokens, view: &mut crate::DocView, rows: &[Rect], dropped: bool) {
-    let Some(mut moving) = view.panel_drag.clone() else { return };
-    // A drag that ended while the panel was closed (or elsewhere) leaves nothing to drop.
-    if !dropped && !ui.input(|i| i.pointer.primary_down()) {
-        view.panel_drag = None;
-        return;
-    }
-    // Atlas fork: dragged to another window, the pages go there (`atlas/page_drop.rs`).
-    if crate::atlas::page_drop::elsewhere(ui, view, &moving, dropped) {
-        return;
-    }
-    let pointer = ui.input(|i| i.pointer.interact_pos());
-    let gap = pointer.and_then(|p| panel_gap(rows, p.y));
-    if let (Some(gap), Some(first), Some(last)) = (gap, rows.first(), rows.last()) {
-        let y = rows.get(gap).map_or(last.bottom() + 20.0, |r| r.top() - 3.0);
-        ui.painter().line_segment([pos2(first.left(), y), pos2(first.right(), y)], Stroke::new(3.0, t.accent));
-    }
-    if let Some(p) = pointer {
-        let n = moving.len();
-        let what = if n == 1 { tl!("1 page").to_string() } else { crate::i18n::fmt(tl!("{n} pages"), &[("n", &n.to_string())]) };
-        ui.painter().text(p + vec2(14.0, 14.0), Align2::LEFT_TOP, what, theme::medium(12.0), t.accent_text);
-        let clip = ui.clip_rect();
-        let edge = 40.0;
-        if p.y < clip.top() + edge {
-            ui.scroll_with_delta(vec2(0.0, 10.0));
-        } else if p.y > clip.bottom() - edge {
-            ui.scroll_with_delta(vec2(0.0, -10.0));
-        }
-        ui.ctx().request_repaint();
-    }
-    if !dropped {
-        return;
-    }
-    view.panel_drag = None;
-    let Some(gap) = gap else { return };
-    moving.sort_unstable();
-    moving.dedup();
-    let Some(&first) = moving.first() else { return };
-    // `to` counts positions without the moving pages.
-    let to = gap.saturating_sub(moving.iter().filter(|x| **x < gap).count());
-    let contiguous = moving.windows(2).all(|w| w[1] == w[0] + 1);
-    if contiguous && to == first {
-        return;
-    }
-    view.current = moved_index(view.current, &moving, to);
-    view.selected = (to..to + moving.len()).collect();
-    view.pending_edit = Some(pdfcraft_engine::Edit::MovePages { pages: moving, to });
-}
-
-#[cfg(test)]
-mod page_moves {
-    use super::{moved_index, panel_gap};
-    use egui::{Rect, pos2};
-
-    /// Above a thumbnail's middle is the gap before it; below is the gap after it.
-    #[test]
-    fn the_gap_follows_the_nearest_thumbnail() {
-        let rows: Vec<Rect> = (0..3).map(|i| Rect::from_min_max(pos2(0.0, i as f32 * 100.0), pos2(50.0, i as f32 * 100.0 + 90.0))).collect();
-        assert_eq!(panel_gap(&rows, -20.0), Some(0));
-        assert_eq!(panel_gap(&rows, 30.0), Some(0));
-        assert_eq!(panel_gap(&rows, 60.0), Some(1));
-        assert_eq!(panel_gap(&rows, 260.0), Some(3));
-        assert_eq!(panel_gap(&rows, 900.0), Some(3));
-        assert_eq!(panel_gap(&[], 10.0), None);
-    }
-
-    /// The current page follows a move, whether it moved or others moved around it.
-    #[test]
-    fn pages_keep_their_identity_across_a_move() {
-        // [0 1 2 3 4], move [1 2] to the end: [0 3 4 1 2].
-        let order: Vec<usize> = (0..5).map(|p| moved_index(p, &[1, 2], 3)).collect();
-        assert_eq!(order, [0, 3, 4, 1, 2]);
-        // Move [3] to the front: [3 0 1 2 4].
-        let order: Vec<usize> = (0..5).map(|p| moved_index(p, &[3], 0)).collect();
-        assert_eq!(order, [1, 2, 3, 0, 4]);
-    }
-=======
     view.pending_action = Some(crate::canvas::ViewAction::ConfirmDeletePages { pages, generation });
->>>>>>> v0.23.2
 }

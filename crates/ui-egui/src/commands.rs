@@ -308,10 +308,6 @@ impl PdfCraftApp {
                 "comment.paste" => self.comment_clipboard.is_some(),
                 "view.previous_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.back.is_empty()),
                 "view.next_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.forward.is_empty()),
-                // The only tab of a window other than the main one is that window.
-                "window.move_tab_new" => self.active.is_some_and(|i| self.can_detach(i)) && self.window_count() < crate::windows::MAX_WINDOWS,
-                "window.merge_all" => self.window_count() > 1,
-                "window.close" => Self::windows_supported(),
                 _ => true,
             }
     }
@@ -608,22 +604,7 @@ impl PdfCraftApp {
             }
             "view.next_tab" => self.step_tab(true),
             "view.previous_tab" => self.step_tab(false),
-<<<<<<< HEAD
-            // Several windows (M14): applied after this frame's passes (`apply_window_ops`).
-            "window.move_tab_new" => {
-                if let Some((_, doc)) = self.active_ids() {
-                    self.queue_window_op(crate::WindowOp::MoveTab { doc, from: self.current_window(), to: None, at: None });
-                }
-            }
-            "window.merge_all" => self.queue_window_op(crate::WindowOp::MergeAll),
-            "window.close" => self.request_close_window(),
-            "view.theme" => {
-                let next = if self.theme == ThemeKind::Light { ThemePreference::Dark } else { ThemePreference::Light };
-                self.set_theme_preference(next);
-            }
-=======
             "view.theme" => self.toggle_theme(ctx),
->>>>>>> v0.23.2
             command if command.starts_with("measure.") => crate::measure_ui::command(self, command),
             "view.theme.system" => self.set_theme_preference(ModeChoice::System),
             "view.theme.light" => self.set_theme_preference(ModeChoice::Light),
@@ -1065,9 +1046,7 @@ impl PdfCraftApp {
         // The tabs of the strip being worked in: split view's second pane steps through its own.
         let place = self.active.and_then(|i| self.place_of(i)).unwrap_or_default();
         let tabs = self.tabs_in(place);
-        // The Combine files tab is the main window's.
-        let combine = self.combine_tab.open && self.current_window() == crate::WindowId::ROOT;
-        let count = tabs.len() + usize::from(place == crate::panes::Place::Main && combine);
+        let count = tabs.len() + usize::from(place == crate::panes::Place::Main && self.combine_tab.open);
         let current = if self.combine_showing() { Some(tabs.len()) } else { self.active.and_then(|a| tabs.iter().position(|&i| i == a)) };
         let Some(next) = tab_after(current, count, forward) else { return };
         match tabs.get(next) {

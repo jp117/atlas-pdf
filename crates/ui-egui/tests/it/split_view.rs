@@ -315,21 +315,11 @@ fn a_tab_dropped_on_the_right_half_of_the_page_splits_right_with_it() {
     drag_tab(&mut h, "one.pdf", strip.center());
     assert!(h.state().panes.split.is_none());
     assert_eq!(places(&h), [Place::Main, Place::Main]);
-<<<<<<< HEAD
-    // Atlas fork: let go outside the window, a tab opens in a window of its own (tabs across
-    // windows, `windows.rs`), where upstream moves it along the strip; nothing splits either way.
-    let ids: Vec<_> = h.state().views.iter().map(|v| v.id).collect();
-    drag_tab(&mut h, "two.pdf", egui::pos2(-200.0, 300.0));
-    assert!(h.state().panes.split.is_none());
-    assert_eq!(h.state().window_count(), 2, "two.pdf is in a window of its own");
-    assert_eq!(h.state().views.iter().map(|v| v.id).collect::<Vec<_>>(), [ids[0]]);
-=======
     // Let go outside the window, the strip keeps its order and nothing splits.
     let ids: Vec<_> = h.state().views.iter().map(|v| v.id).collect();
     drag_tab(&mut h, "two.pdf", egui::pos2(-200.0, 300.0));
     assert!(h.state().panes.split.is_none());
     assert_eq!(h.state().views.iter().map(|v| v.id).collect::<Vec<_>>(), [ids[0], ids[1]]);
->>>>>>> v0.23.2
 }
 
 /// Regression: closing the second pane's tab from its own strip, with the same document in both

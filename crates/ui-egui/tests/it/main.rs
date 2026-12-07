@@ -1,7 +1,6 @@
 //! The crate's integration tests, linked into one test binary. `perf.rs` keeps its own process:
 //! its frame-time budgets would charge each measurement for the other tests running beside it.
 
-mod print_rules;
 mod support;
 
 /// Tests that render pixels (`h.render()`) take this first, so only one wgpu device exists at a
@@ -104,5 +103,4 @@ mod updates;
 mod view;
 mod viewer;
 mod viewer_prefs;
-mod windows;
 mod xfa;

@@ -566,72 +566,6 @@ fn startup_files_wait_for_absolute_link_consent_and_preparation() {
 
 #[test]
 fn launch_layout_waits_for_cli_opens_and_preserves_restored_tabs() {
-<<<<<<< HEAD
-    use crate::canvas::PageLayout;
-    // Controlled worker replies exercise both completion orders without scheduling races.
-    for reverse in [false, true] {
-        for count in [1, 2] {
-            for restored in [false, true] {
-                let mut app = PdfCraftApp::new();
-                app.set_option("default-layout", "continuous").unwrap();
-                if restored {
-                    app.open_bytes("restored.pdf", None, fixture(1)).unwrap();
-                }
-                let offset = usize::from(restored);
-                let mut replies = Vec::new();
-                for token in 0..count {
-                    let name = format!("cli-{token}.pdf");
-                    let bytes = Arc::new(fixture(2));
-                    let prepared = app.session.prepare_open(&name, None, bytes.clone(), None);
-                    let (sender, receiver) = std::sync::mpsc::channel();
-                    app.pending_opens.push(crate::PendingOpen {
-                        token,
-                        window: crate::windows::WindowId::ROOT,
-                        receiver,
-                        name,
-                        path: None,
-                        stamp: None,
-                        activate: true,
-                        after_open: None,
-                        recovered: None,
-                        then: None,
-                        display_override: Some((PageLayout::TwoUp, false)),
-                        ready: None,
-                    });
-                    replies.push((
-                        sender,
-                        open_worker::ResultMessage { token, kind: open_worker::ResultKind::Prepared { bytes, result: Box::new(prepared) } },
-                    ));
-                }
-                app.set_launch_layout("single").unwrap();
-                if restored {
-                    assert!(app.views[0].continuous(), "pending --layout must not target the restored tab");
-                }
-                if reverse {
-                    replies.reverse();
-                }
-                for (index, (sender, reply)) in replies.into_iter().enumerate() {
-                    let name = format!("cli-{}.pdf", reply.token);
-                    sender.send(reply).unwrap();
-                    app.poll_pending_opens();
-                    let view = &app.views[index + offset];
-                    assert_eq!(view.layout, if index + 1 == count as usize { PageLayout::Single } else { PageLayout::TwoUp });
-                    assert!(!view.continuous());
-                    assert_eq!(app.session.get(view.id).unwrap().name, name);
-                }
-                assert_eq!(app.active, Some(count as usize + offset - 1));
-                if restored {
-                    assert_eq!(app.views[0].layout, PageLayout::Single);
-                    assert!(app.views[0].continuous());
-                }
-                assert_eq!(app.view_defaults.layout, PageLayout::Single);
-                assert!(app.view_defaults.continuous);
-                assert_eq!(serde_json::from_str::<Value>(&app.persist()).unwrap()["default_layout"], "continuous");
-                // Ordinary later opens cannot inherit either launch override.
-                app.open_bytes("later.pdf", None, fixture(1)).unwrap();
-                assert!(app.views.last().unwrap().continuous());
-            }
-=======
     // The explicit `--layout` is set before the flagged opens, or after them.
     for layout_first in [true, false] {
         let mut rig = Rig::new();
@@ -639,7 +573,6 @@ fn launch_layout_waits_for_cli_opens_and_preserves_restored_tabs() {
         let (a, b) = (TempFile::new("layout-a", "pdf", &fixture(1)), TempFile::new("layout-b", "pdf", &fixture(1)));
         if layout_first {
             rig.h.state_mut().set_launch_layout("two-page").expect("a layout");
->>>>>>> v0.23.2
         }
         rig.h.state_mut().open_path_with_display(&a.path(), PageDisplay::Single, false);
         rig.h.state_mut().open_path_with_display(&b.path(), PageDisplay::Single, false);
@@ -663,46 +596,6 @@ fn launch_layout_waits_for_cli_opens_and_preserves_restored_tabs() {
 
 #[test]
 fn launch_layout_failed_or_cancelled_opens_do_not_target_existing_documents() {
-<<<<<<< HEAD
-    use crate::canvas::PageLayout;
-    for cancel in [false, true] {
-        let mut app = PdfCraftApp::new();
-        app.set_option("default-layout", "continuous").unwrap();
-        app.open_bytes("restored.pdf", None, fixture(1)).unwrap();
-        let (sender, receiver) = std::sync::mpsc::channel();
-        app.pending_opens.push(crate::PendingOpen {
-            token: 0,
-            window: crate::windows::WindowId::ROOT,
-            receiver,
-            name: "cli.pdf".into(),
-            path: None,
-            stamp: None,
-            activate: true,
-            after_open: None,
-            recovered: None,
-            then: None,
-            display_override: Some((PageLayout::TwoUp, false)),
-            ready: None,
-        });
-        app.set_launch_layout("single").unwrap();
-        assert!(app.set_launch_layout("invalid").is_err());
-        let kind = if cancel {
-            open_worker::ResultKind::Prepared { bytes: Arc::new(fixture(1)), result: Box::new(Err(pdfcraft_render::OpenError::NeedsPassword)) }
-        } else {
-            open_worker::ResultKind::ReadFailed("synthetic read failure".into())
-        };
-        sender.send(open_worker::ResultMessage { token: 0, kind }).unwrap();
-        app.poll_pending_opens();
-        if cancel {
-            app.submit_password(None);
-        }
-        assert!(app.launch_layout.is_none());
-        assert_eq!(app.views.len(), 1);
-        assert!(app.views[0].continuous());
-        app.open_bytes("later.pdf", None, fixture(1)).unwrap();
-        assert!(app.views[1].continuous());
-    }
-=======
     let mut rig = Rig::new();
     let restored = rig.layout_of("existing.pdf").expect("the restored tab");
     rig.h.state_mut().set_launch_layout("two-up").expect("a layout");
@@ -724,7 +617,6 @@ fn launch_layout_failed_or_cancelled_opens_do_not_target_existing_documents() {
     rig.h.state_mut().open_path(&next.path());
     rig.release();
     assert_ne!(rig.layout_of(&next.name()), Some((PageDisplay::TwoUp, false)));
->>>>>>> v0.23.2
 }
 
 #[test]

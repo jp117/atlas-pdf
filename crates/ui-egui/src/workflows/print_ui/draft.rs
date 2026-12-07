@@ -191,8 +191,6 @@ pub struct PrintDraft {
     /// The paper, sizing and two-sided choice each printer was last printed with, the printer
     /// printed to last first; kept across restarts (#2001).
     pub setups: Vec<(String, PrinterSetup)>,
-    /// Atlas fork: following the printer rules.
-    pub routing: crate::atlas::print_routing::PrintRouting,
 }
 
 impl Default for PrintDraft {
@@ -253,7 +251,6 @@ impl Default for PrintDraft {
             papers_loading: None,
             two_sided: Default::default(),
             setups: Vec::new(),
-            routing: Default::default(),
         }
     }
 }

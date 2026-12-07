@@ -215,108 +215,6 @@ fn offered(printer: Option<&str>, printers: &[craft::print::ui::Printer]) -> boo
     printer.is_none_or(|name| printers.iter().any(|p| p.name == name))
 }
 
-<<<<<<< HEAD
-/// Asks for a frame when a worker thread ends, also when it panics: [`PdfCraftApp::poll_print`]
-/// then sees the answer, or the disconnected channel of a worker that died, without waiting
-/// for some other event to draw (#2108 review). Declared before the worker's sender, so the
-/// sender is dropped first and the frame finds the channel closed.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) struct WakeOnExit(pub(crate) Option<egui::Context>);
-
-#[cfg(not(target_arch = "wasm32"))]
-impl Drop for WakeOnExit {
-    fn drop(&mut self) {
-        if let Some(ctx) = &self.0 {
-            ctx.request_repaint();
-        }
-    }
-}
-
-impl PdfCraftApp {
-    /// Open the Print dialog, preselecting the default printer and reading papers in the background.
-    pub fn open_print(&mut self) {
-        let Some((i, _)) = self.active_ids() else { return };
-        let (printers, printers_loading) = match self.printer_source.clone() {
-            // The list from the last time the dialog opened, until the fresh one arrives.
-            #[cfg(not(target_arch = "wasm32"))]
-            Some(source) => {
-                self.list_printers_in_background(source);
-                (self.print_draft.printers.clone(), true)
-            }
-            _ => (listed_printers(), false),
-        };
-        let current = self.views[i].current;
-        let selected: Vec<usize> = self.views[i].selected.iter().copied().collect();
-        let mut keep = std::mem::take(&mut self.print_draft);
-        // Leaving Label gives back the paper it replaced (#3564), before the layout resets below.
-        if keep.handling == Handling::Label {
-            keep.set_handling(Handling::Size);
-        }
-        let default = default_printer(&keep, &printers);
-        // The printer picked last time, Save as PDF included, while it is still listed (#3537).
-        let picked = keep.printer_picked && offered(keep.printer.as_deref(), &printers);
-        let printer = if picked { keep.printer.clone() } else { default };
-        // A printer other than last time's brings back what it was last printed with (#2001);
-        // the same one keeps this session's choices.
-        let changed = printer != keep.printer;
-        // Picked pages are what Print is for (Acrobat's "Selected pages"); without any, the whole
-        // document.
-        let which = if selected.is_empty() { Which::All } else { Which::Selected };
-        // Copies, pages, the layout with its own options and orientation are this job's, and start
-        // from the defaults each time the dialog opens: ISO 32000-2 Table 147 initialises them per
-        // document when the print dialog opens (NumCopies, "typically 1"; PrintPageRange). The
-        // choices that describe how this computer prints (two-sided, grayscale, collate, sizing,
-        // Comments & forms, a booklet's binding) carry over, and are remembered across restarts
-        // (#2001).
-        let fresh = PrintDraft::default();
-        self.print_draft = PrintDraft {
-            copies: fresh.copies,
-            range: fresh.range,
-            subset: fresh.subset,
-            reverse: fresh.reverse,
-            handling: fresh.handling,
-            per_sheet: fresh.per_sheet,
-            custom_grid: fresh.custom_grid,
-            cols: fresh.cols,
-            rows: fresh.rows,
-            order: fresh.order,
-            border: fresh.border,
-            auto_rotate: fresh.auto_rotate,
-            booklet_subset: fresh.booklet_subset,
-            poster_scale: fresh.poster_scale,
-            overlap: fresh.overlap,
-            cut_marks: fresh.cut_marks,
-            label_flip: fresh.label_flip,
-            orientation: fresh.orientation,
-            crops: Vec::new(),
-            crop_pages: None,
-            printers,
-            printers_loading,
-            printer_picked: picked,
-            units: self.units,
-            printer: printer.clone(),
-            current_page: current,
-            sheet: 0,
-            selected,
-            which,
-            area: None,
-            custom_new: None,
-            ..keep
-        };
-        // Atlas fork: the printer rules choose from here. While they do, they choose the paper
-        // too: the printer's remembered setup and its driver's default paper don't replace it.
-        crate::atlas::print_routing::on_open(self);
-        if changed && !self.print_draft.routing.active {
-            self.print_draft.apply_setup();
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(p) = printer {
-            self.read_papers_in_background(p);
-        }
-        self.dialog = Some(crate::Dialog::Print);
-    }
-
-=======
 /// What a started print left to do for the dialog's held OK.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrintStart {
@@ -327,7 +225,6 @@ pub enum PrintStart {
 }
 
 impl PdfCraftApp {
->>>>>>> v0.23.2
     /// Label printing: find each printed page's printed area (a quick low-resolution render, as
     /// Fit Visible does) and which way its text runs. Only the pages being printed are read, at
     /// most [`LABEL_CROP_PAGES`] of them (the rest print whole); read again when they change.
@@ -372,26 +269,6 @@ impl PdfCraftApp {
         self.print_draft.crop_pages = Some(pages);
     }
 
-<<<<<<< HEAD
-    /// Read the printer list the way Print does, for Preferences ▸ Printer rules. Atlas fork.
-    pub(crate) fn refresh_print_list(&mut self) {
-        match self.printer_source.clone() {
-            #[cfg(not(target_arch = "wasm32"))]
-            Some(source) => self.list_printers_in_background(source),
-            _ => {
-                self.print_draft.printers = listed_printers();
-                self.print_draft.printers_loading = false;
-            }
-        }
-    }
-
-    /// Read the printer list in the background off the GUI thread; `poll_print` picks it up.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn list_printers_in_background(&mut self, source: PrinterSource) {
-        // A list already being read is as fresh as a new one would be.
-        if self.print_tasks.printers.is_some() {
-            return;
-=======
     /// Remember a printer list the spooler gave: it is what the next open offers at once, and a
     /// list that says whether a driver takes two-sided settings answers that read.
     pub(crate) fn record_listed(&mut self, list: &[spool::Printer]) {
@@ -401,7 +278,6 @@ impl PdfCraftApp {
             if let Some(two_sided) = p.two_sided {
                 self.print_draft.two_sided.insert(p.name.clone(), Some(two_sided));
             }
->>>>>>> v0.23.2
         }
     }
 
@@ -461,13 +337,8 @@ impl PdfCraftApp {
             let d = &mut self.print_draft;
             if d.printer.as_deref() == Some(printer.as_str()) {
                 d.apply_printer_papers(papers);
-<<<<<<< HEAD
-                // Atlas fork: not while the printer rules choose the paper.
-                if !d.paper_overridden && !d.routing.active {
-=======
                 d.resolve_setup_paper();
                 if !d.paper_overridden && d.pending_setup_paper.is_none() {
->>>>>>> v0.23.2
                     d.apply_default_paper(default_paper);
                 }
             }
@@ -513,14 +384,9 @@ impl PdfCraftApp {
             if !papers.is_empty() {
                 d.apply_printer_papers(papers);
             }
-<<<<<<< HEAD
-            // Atlas fork: not while the printer rules choose the paper.
-            if !d.paper_overridden && !d.routing.active && default_paper.is_some() {
-=======
             d.resolve_setup_paper();
             d.pending_setup_paper = None;
             if !d.paper_overridden && default_paper.is_some() {
->>>>>>> v0.23.2
                 d.apply_default_paper(default_paper);
             }
         }
@@ -557,8 +423,6 @@ impl PdfCraftApp {
 
     /// Pick up a printer list, driver options or a spooled job that finished (each frame).
     pub(crate) fn poll_print(&mut self) {
-        // Atlas fork: which papers the selected printers take.
-        crate::atlas::printer_papers::poll_reads(self);
         #[cfg(target_arch = "wasm32")]
         self.poll_web_print();
         #[cfg(not(target_arch = "wasm32"))]
@@ -570,70 +434,10 @@ impl PdfCraftApp {
             while let Some(done) = self.print_tasks.options.try_recv() {
                 self.receive_options(done.key, done.result);
             }
-<<<<<<< HEAD
-            if let Some(printer) = self.print_draft.read_options_for.take() {
-                self.read_options_in_background(printer);
-            }
-            let mut arrived = Vec::new();
-            self.print_tasks.options.retain(|(printer, rx)| match rx.try_recv() {
-                Ok(options) => {
-                    arrived.push((printer.clone(), options));
-                    false
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => true,
-                // A read that died offers nothing; the panel says so rather than wait.
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    arrived.push((printer.clone(), Vec::new()));
-                    false
-                }
-            });
-            for (printer, options) in arrived {
-                self.receive_options(printer, options);
-            }
-            if let Some(rx) = &self.print_tasks.printers {
-                let printers = match rx.try_recv() {
-                    Ok(p) => Some(p),
-                    Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                    // A source that died lists nothing new; the dialog keeps what it has.
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(self.print_draft.printers.clone()),
-                };
-                if let Some(printers) = printers {
-                    self.print_tasks.printers = None;
-                    let d = &mut self.print_draft;
-                    // A picked printer that is no longer listed falls back to the default too.
-                    let changed = if !d.printer_picked || !offered(d.printer.as_deref(), &printers) {
-                        d.printer_picked = false;
-                        let printer = default_printer(d, &printers);
-                        let changed = printer != d.printer;
-                        if changed {
-                            d.printer = printer;
-                            // Atlas fork: the printer rules choose again with the new list.
-                            if !d.routing.active {
-                                d.apply_setup();
-                            }
-                        }
-                        changed
-                    } else {
-                        false
-                    };
-                    d.printers = printers;
-                    d.printers_loading = false;
-                    if changed {
-                        // Atlas fork: the printer rules keep the paper they chose.
-                        if !d.routing.active {
-                            d.reset_unoverridden_custom_paper();
-                        }
-                        d.apply_printer_papers(Vec::new());
-                        if let Some(p) = d.printer.clone() {
-                            self.read_papers_in_background(p);
-                        }
-                    }
-=======
             while let Some(done) = self.print_tasks.lists.try_recv() {
                 // A source that died lists nothing new; the dialog keeps what it has.
                 if let Some(list) = done.result {
                     self.receive_list(list);
->>>>>>> v0.23.2
                 }
             }
             self.poll_two_sided();
@@ -726,15 +530,6 @@ impl PdfCraftApp {
         }
     }
 
-<<<<<<< HEAD
-    /// Print (or save) with the dialog's settings. Returns `true` on success. Save as PDF without
-    /// a preset path returns `true` once the save picker is showing; the file is written on a
-    /// later frame, when the user has chosen where.
-    pub fn print_now(&mut self) -> bool {
-        // Atlas fork: while the printer rules choose the paper, the driver's default isn't waited for.
-        if still_looking(&self.print_draft) || (self.print_draft.papers_loading() && !self.print_draft.routing.active) {
-            return false;
-=======
     /// Print (or save) with the dialog's settings. `Err` is the reason the held OK shows. Save as
     /// PDF without a preset path answers [`PrintStart::Picking`] once the save picker is showing;
     /// the file is written when the user has chosen where, and that write answers the held OK.
@@ -745,22 +540,12 @@ impl PdfCraftApp {
         let discovering = self.dialogs.get::<HostedPrint>().is_some_and(|p| p.state().discovering());
         if still_looking(&self.print_draft, discovering) || self.print_draft.papers_loading() {
             return Err(tl!("Looking for printers…").to_string());
->>>>>>> v0.23.2
         }
         // What's typed in a form field is part of what's printed (#166).
         if !self.commit_form_typing(ctx) {
             return Err(tl!("A form field has text that can't be kept yet.").to_string());
         }
-<<<<<<< HEAD
-        // Atlas fork: no job until the person has chosen what the rules couldn't.
-        if crate::atlas::print_routing::blocks_print(&self.print_draft) {
-            self.notify("Choose a printer first.");
-            return false;
-        }
-        let Some((_, id)) = self.active_ids() else { return false };
-=======
         let Some((_, id)) = self.active_ids() else { return Err(tl!("There is no document to print.").to_string()) };
->>>>>>> v0.23.2
         // A form's Will Print script runs first: what it changes is printed.
         if self.session.get(id).is_some_and(|d| d.allows_printing()) {
             let before = self.session.get(id).map(|d| d.edit_generation());
@@ -771,32 +556,12 @@ impl PdfCraftApp {
                 self.read_label_crops(id);
             }
         }
-<<<<<<< HEAD
-        // Atlas fork: mixed page sizes can go out as one job per size (after Will Print, whose
-        // changes are printed).
-        if let Some(sent) = crate::atlas::print_routing::print_split(self) {
-            return sent;
-        }
-        let Some(doc) = self.session.get(id) else { return false };
-=======
         let Some(doc) = self.session.get(id) else { return Err(tl!("There is no document to print.").to_string()) };
->>>>>>> v0.23.2
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
         // `settings` words its errors for the person already.
         let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
         let name = doc.name.clone();
-<<<<<<< HEAD
-        let bytes = match self.session.print_pdf(id, &settings) {
-            Ok(b) => b,
-            Err(e) => {
-                self.notify_error(e);
-                return false;
-            }
-        };
-        crate::atlas::print_routing::before_send(&mut self.print_draft);
-=======
         let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
->>>>>>> v0.23.2
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {
             #[cfg(target_arch = "wasm32")]
@@ -829,18 +594,12 @@ impl PdfCraftApp {
     /// the progress card counts the sheets as they reach the spooler, and the spooler's answer
     /// arrives as a notice.
     #[cfg(not(target_arch = "wasm32"))]
-<<<<<<< HEAD
-    pub(crate) fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job) -> bool {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let ctx = self.ctx.clone();
-=======
     fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
         let count = Arc::new(super::job_count::JobCount::default());
         let progress = count.clone();
         let wake = self.print_tasks.wake.clone();
->>>>>>> v0.23.2
         let spooler = self.spooler.clone();
         self.print_tasks.jobs.submit(ticket, Priority::VISIBLE, move |_| {
             pdfcraft_engine::guard(|| {
@@ -868,18 +627,10 @@ impl PdfCraftApp {
 
     /// A browser has no spooler: `submit` answers at once.
     #[cfg(target_arch = "wasm32")]
-<<<<<<< HEAD
-    pub(crate) fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job) -> bool {
-        let result = spool::submit(&bytes, &job).map_err(|e| e.to_string());
-        let ok = result.is_ok();
-        self.report_print_job(&printer, result);
-        ok
-=======
     fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
         self.report_print_job(&printer, Ok(msg));
         Ok(PrintStart::Sent)
->>>>>>> v0.23.2
     }
 
     /// Print through the browser's print dialog: start drawing `sheets` (the pages of the
@@ -1024,7 +775,7 @@ pub(crate) fn preview_rasters(
 ) -> Vec<(usize, f32)> {
     let Some(pane) = paper_px.filter(|p| p.x.is_finite() && p.y.is_finite() && p.x >= 1.0 && p.y >= 1.0) else { return Vec::new() };
     let Ok(settings) = d.settings(sizes.len(), labels) else { return Vec::new() };
-    let Ok(sheets) = crate::atlas::print_routing::sheets_to_print(d, sizes, &settings) else { return Vec::new() };
+    let Ok(sheets) = print::layout(sizes, &settings) else { return Vec::new() };
     if sheets.is_empty() {
         return Vec::new();
     }

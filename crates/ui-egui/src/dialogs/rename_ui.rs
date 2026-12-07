@@ -108,21 +108,10 @@ impl PdfCraftApp {
         if self.modal_open() {
             return;
         }
-<<<<<<< HEAD
-        let mut returned = self.rename_returned.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Atlas fork: each window asks in turn, and the window showing the document takes it.
-        if returned.as_ref().is_some_and(|draft| !self.views.iter().any(|v| v.id == draft.id)) {
-            return;
-=======
         let Some(draft) = self.rename_returned.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() else { return };
         if self.views.iter().any(|v| v.id == draft.id) {
             self.open_rename(ctx, draft);
->>>>>>> v0.23.2
         }
-        let Some(draft) = returned.take() else { return };
-        drop(returned);
-        self.rename_draft = Some(draft);
-        self.dialog = Some(Dialog::RenameFile);
     }
 
     /// Rename… for document `id` (tab menu, double-click on the tab): the dialog opens with the

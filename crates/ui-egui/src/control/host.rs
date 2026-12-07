@@ -49,22 +49,6 @@ impl crate::PdfCraftApp {
             self.pending_opens.iter().map(|pending| json!({ "token": pending.token, "name": pending.name, "path": pending.path })).collect();
         #[cfg(target_arch = "wasm32")]
         let pending_opens: Vec<Value> = Vec::new();
-<<<<<<< HEAD
-        // Several windows (M14): `documents` and `active` are the window's that the request runs
-        // in (the one with the focus, `window_id`); `windows` lists every window's tabs.
-        let windows: Vec<Value> = self
-            .window_titles()
-            .into_iter()
-            .map(|(id, title)| {
-                let tabs: Vec<Value> = self
-                    .all_views()
-                    .filter(|(w, _)| *w == id)
-                    .filter_map(|(_, v)| self.session.get(v.id).map(|d| json!({ "doc": v.id.0, "name": d.name, "dirty": d.dirty })))
-                    .collect();
-                json!({ "id": id.0, "title": title, "focused": self.focused_window() == id, "tabs": tabs })
-            })
-            .collect();
-=======
         let cards = craft::ui::runtime::toast::cards(ctx, &craft::ui::runtime::env::WindowKey::main());
         let notice = cards.last().map(|card| {
             let toast = &card.toast;
@@ -82,12 +66,9 @@ impl crate::PdfCraftApp {
             cards.iter().rev().find_map(|card| card.toast.progress.map(|f| json!({ "label": card.toast.message.as_str(), "fraction": f })));
         let dock = crate::side_panels::state(self);
         let thumb_request = craft::ui::primitives::textures::ThumbRequest::for_cell(STATE_THUMB_SIDE, ctx.pixels_per_point());
->>>>>>> v0.23.2
         json!({
             "side_panels": dock.clone(),
             "documents": docs,
-            "window_id": self.current_window().0,
-            "windows": windows,
             "pending_opens": pending_opens,
             "active": active.map(|v| json!({
                 "doc": v.id.0,
@@ -137,7 +118,6 @@ impl crate::PdfCraftApp {
             },
             "quick_tool": match self.quick_tool {
                 crate::QuickTool::Measure(t) => format!("measure-{}", t.name()),
-                crate::QuickTool::Takeoff(s) => crate::atlas::tool_name(s),
                 crate::QuickTool::Select => "select".to_string(),
                 crate::QuickTool::Hand => "hand".to_string(),
                 crate::QuickTool::Crop => "crop".to_string(),

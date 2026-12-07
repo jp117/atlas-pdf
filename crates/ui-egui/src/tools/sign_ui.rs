@@ -183,52 +183,8 @@ pub struct SignView {
     pub field: Option<String>,
 }
 
-<<<<<<< HEAD
-/// Drag a signature rectangle on one page (Digitally sign, Certify (visible signature)), from a
-/// press nobody holds (`free`).
-pub(crate) fn page_input(cx: PageToolContext<'_>, free: bool, view: &mut DocView) {
-    let PageToolContext { ui, resp, xf, ptr, page, info, .. } = cx;
-    let (pointer, origin) = (ptr.pos, ptr.origin);
-    if pointer.is_some_and(|p| xf.rect.contains(p)) {
-        view.cursor.claim(Layer::ToolArea, egui::CursorIcon::Crosshair);
-    }
-    // The tool's own press, of the primary button: one nobody holds.
-    if resp.drag_started_by(egui::PointerButton::Primary)
-        && free
-        && let Some(o) = origin.filter(|o| xf.rect.contains(*o))
-    {
-        view.sign.drag = Some((page, o));
-    }
-    if let Some((p, start)) = view.sign.drag
-        && p == page
-    {
-        // Where the pointer is, or where it went down when it is off the window.
-        let end = pointer.unwrap_or(start);
-        let end = Pos2::new(end.x.clamp(xf.rect.left(), xf.rect.right()), end.y.clamp(xf.rect.top(), xf.rect.bottom()));
-        let r = Rect::from_two_pos(start, end);
-        ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_rgba_unmultiplied(0x14, 0x73, 0xE6, 28));
-        ui.painter().rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.0, Color32::from_rgb(0x14, 0x73, 0xE6)), egui::StrokeKind::Middle);
-        if resp.drag_stopped() || !ptr.primary_down {
-            view.sign.drag = None;
-            if r.width() >= 8.0 && r.height() >= 8.0 {
-                let user = |q: Pos2| {
-                    let (vx, vy) = xf.screen_to_view(q);
-                    info.pages[page].view_to_user(vx, vy)
-                };
-                let (a, b) = (user(r.left_top()), user(r.right_bottom()));
-                let rect = [a[0].min(b[0]) as f64, a[1].min(b[1]) as f64, a[0].max(b[0]) as f64, a[1].max(b[1]) as f64];
-                view.sign.drawn = Some((page, rect));
-            }
-        }
-    }
-}
-
-/// Where new digital IDs are saved: next to the recovery folder (`…/AtlasPDF/Digital IDs`, or
-/// `AtlasPDFData/Digital IDs` in portable mode).
-=======
 /// Where new digital IDs are saved: next to the recovery folder (`…/PdfCraft/Digital IDs`, or
 /// `PdfCraftData/Digital IDs` in portable mode).
->>>>>>> v0.23.2
 fn id_dir() -> Option<PathBuf> {
     crate::recovery::default_dir().and_then(|d| d.parent().map(|p| p.join("Digital IDs")))
 }

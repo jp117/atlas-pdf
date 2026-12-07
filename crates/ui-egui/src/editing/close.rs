@@ -4,20 +4,6 @@ use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::shell::embed::CloseDecision;
 use pdfcraft_engine::DocId;
 
-<<<<<<< HEAD
-/// What the user was doing when we asked whether to save.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CloseRequest {
-    /// Close this document's tab. By id, not tab index: tabs can close and shift while a save
-    /// panel is open.
-    Tab(pdfcraft_engine::DocId),
-    /// Quit the application once every dirty document is resolved.
-    Quit,
-    /// File ▸ Close all: like Quit, but the application stays open.
-    All,
-    /// Close this window (not the main one) once every dirty document in it is resolved.
-    Window,
-=======
 use super::PdfCraftApp;
 use super::SaveTarget;
 
@@ -25,7 +11,6 @@ use super::SaveTarget;
 fn close_root_window(ctx: &egui::Context) {
     let _ = WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Close);
     ctx.request_repaint();
->>>>>>> v0.23.2
 }
 
 impl PdfCraftApp {
@@ -138,62 +123,12 @@ impl PdfCraftApp {
         (0..self.views.len()).find(|&i| self.has_unsaved_work(i))
     }
 
-<<<<<<< HEAD
-    /// Answer the save prompt: `Some(true)` save, `Some(false)` discard, `None` cancel.
-    pub fn resolve_close(&mut self, ctx: &egui::Context, choice: Option<bool>) {
-        let Some(req) = self.close_request.take() else { return };
-        // The next question (another dirty document) starts on Save again.
-        self.save_prompt_button = Default::default();
-        let index = match req {
-            CloseRequest::Tab(id) => match self.asking_tab(id) {
-                Some(i) => i,
-                None => return, // already closed
-            },
-            CloseRequest::Quit | CloseRequest::All | CloseRequest::Window => match self.first_dirty() {
-                Some(i) => i,
-                None => {
-                    match req {
-                        CloseRequest::Quit => self.quit(ctx),
-                        CloseRequest::Window => self.queue_window_op(crate::WindowOp::Close(self.current_window())),
-                        _ => {}
-                    }
-                    return;
-                }
-            },
-        };
-        // Quitting closes the unsaved tabs one by one (and brings each forward to save it):
-        // remember what was open, and which tab was active, before the first one goes (#442).
-        if req == CloseRequest::Quit {
-            match choice {
-                Some(_) => self.note_quit_session(),
-                None => self.forget_quit_session(),
-            }
-        }
-        match choice {
-            None => {} // cancelled: nothing closes
-            Some(false) => self.close_and_continue(ctx, index, req),
-            Some(true) => {
-                let Some(id) = self.views.get(index).map(|v| v.id) else { return };
-                // Bring the document forward: what's typed in its form is committed and saved
-                // with it, and a field that rejects the value is shown where the user can fix it.
-                self.active = Some(index);
-                // Close only once the save has actually been written, which may be on a later
-                // frame when the user has to choose where. A failed or cancelled save keeps the
-                // document open.
-                let ctx = ctx.clone();
-                self.save_then(index, SaveTarget::InPlace, move |app| {
-                    if let Some(i) = app.asking_tab(id) {
-                        app.close_and_continue(&ctx, i, req);
-                    }
-                });
-=======
     /// The documents with unsaved changes, in tab order, each once (split view shows one twice).
     fn dirty_documents(&self) -> Vec<DocId> {
         let mut out = Vec::new();
         for (i, view) in self.views.iter().enumerate() {
             if self.has_unsaved_work(i) && !out.contains(&view.id) {
                 out.push(view.id);
->>>>>>> v0.23.2
             }
         }
         out
@@ -205,67 +140,21 @@ impl PdfCraftApp {
         self.active.filter(|&a| self.views.get(a).is_some_and(|v| v.id == id)).or_else(|| self.views.iter().position(|v| v.id == id))
     }
 
-<<<<<<< HEAD
-    /// Close tab `index` for a close request, then ask about the next dirty document, or quit.
-    /// The save it waited for may have taken a later frame (the user choosing where), and an OCR
-    /// review started meanwhile holds the close as it holds a new one: the document stays open,
-    /// and Quit or Close all stops there.
-    pub(crate) fn close_and_continue(&mut self, ctx: &egui::Context, index: usize, req: CloseRequest) {
-        // Quit, Close all and closing a window (Atlas's tabs across windows) close every tab.
-        let whole = !matches!(req, CloseRequest::Tab(_));
-        if self.hold_close_for_ocr_review(index) || (whole && self.hold_for_any_ocr_review()) {
-            if req == CloseRequest::Quit {
-                self.forget_quit_session();
-            }
-            return;
-        }
-        self.close_tab(index);
-        // A newer prompt wins: the user may have started another close while a save was pending,
-        // and seen its question, which keeps counting as seen.
-        if whole && self.close_request.is_none() {
-            match self.first_dirty() {
-                Some(_) => {
-                    // A question about the next document is a new one.
-                    self.save_prompt_seen = false;
-                    self.close_request = Some(req);
-                }
-                None if req == CloseRequest::Quit => self.quit(ctx),
-                None if req == CloseRequest::Window => self.queue_window_op(crate::WindowOp::Close(self.current_window())),
-                None => {}
-            }
-=======
     /// Starts the unsaved-changes question for `docs` under `scope`. A newer operation replaces
     /// one still asking; a quit it replaces is called off.
     pub(crate) fn begin_close(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>) {
         let Some(first) = docs.first().copied() else { return };
         if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
             self.session_keeper.quit_cancelled();
->>>>>>> v0.23.2
         }
         self.close_guard = Some(CloseGuard::new(scope, docs));
         self.run_guard_step(ctx, GuardStep::Ask(first));
     }
 
     /// Request a normal application exit, preserving every unsaved document until answered.
-<<<<<<< HEAD
-    /// Returns false while the existing save/discard/cancel prompt needs a decision, or while an
-    /// OCR review is still to be accepted or rejected.
-    pub fn request_quit(&mut self, ctx: &egui::Context) -> bool {
-        // Asked from another window: the main window asks, with every window's tabs in it.
-        if self.current_window() != crate::WindowId::ROOT {
-            self.queue_window_op(crate::WindowOp::MergeAll);
-            self.queue_window_op(crate::WindowOp::Quit);
-            return false;
-        }
-        if self.work_at_risk() {
-            // Every document holding up the quit is brought forward, so they all come here first.
-            self.merge_all_windows();
-        }
-=======
     /// Returns false while the save/discard/cancel questions need a decision, or while an OCR
     /// review is still to be accepted or rejected.
     pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
->>>>>>> v0.23.2
         if self.hold_for_any_ocr_review() {
             ctx.request_repaint();
             return false;
@@ -362,12 +251,6 @@ impl PdfCraftApp {
         }
     }
 
-<<<<<<< HEAD
-    fn quit(&mut self, ctx: &egui::Context) {
-        self.allow_quit = true;
-        // The main window's close is the application's, whichever window asked.
-        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
-=======
     /// Opens the question about `doc`. A document that has no tab left, or was saved by other
     /// means meanwhile, is answered as discarded: there is nothing to ask.
     fn ask_close(&mut self, ctx: &egui::Context, doc: DocId) {
@@ -397,7 +280,6 @@ impl PdfCraftApp {
                 .dont_save_label(tl!("Don't save"))
         };
         self.close_guard_dialog = Some(self.dialogs.open(dialog));
->>>>>>> v0.23.2
     }
 
     /// Saves `doc`, then lets the guard go on. The save may finish on a later frame (the user
@@ -485,72 +367,14 @@ impl PdfCraftApp {
         self.session_keeper.quit_cancelled();
     }
 
-    /// Whether leaving would lose work, in any window: a document with unsaved changes, or an OCR
-    /// review not yet accepted or rejected. The browser's reload warning and the embedding page
-    /// (`host_dirty`) both hear this.
+    /// Whether leaving would lose work: a document with unsaved changes, or an OCR review not yet
+    /// accepted or rejected. The browser's reload warning and the embedding page (`host_dirty`)
+    /// both hear this.
     pub(crate) fn work_at_risk(&self) -> bool {
-        self.any_unsaved_work() || self.all_views().any(|(_, v)| self.ocr_verify.holds_reading_of(v.id))
+        self.first_dirty().is_some() || self.ocr_review_index().is_some()
     }
 }
 
-<<<<<<< HEAD
-    /// Intercept the main window's close while documents, in any window, have unsaved changes or
-    /// an OCR review is open (⌘Q is read per window, in `window_logic`).
-    pub(crate) fn guard_quit(&mut self, ctx: &egui::Context) {
-        // egui's default quit shortcut ignores extra Alt/Shift, including Ctrl+Alt+Q for '@'.
-        ctx.options_mut(|o| o.quit_shortcuts.clear());
-        self.hold_close_for_unsaved(ctx);
-    }
-
-    /// The main window's close: held back with the "save changes?" question while something is
-    /// unsaved. Also run after a frame whose logic panicked before `guard_quit` (#3914).
-    pub(crate) fn hold_close_for_unsaved(&mut self, ctx: &egui::Context) {
-        self.sync_unsaved_flag();
-        if !ctx.input(|i| i.viewport().close_requested()) {
-            return;
-        }
-        // Work at risk in any window holds the close: `first_dirty` counts text typed into a
-        // field as an unsaved change.
-        if !self.allow_quit && self.work_at_risk() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            // Every document holding up the quit is brought forward, so they all come here first.
-            self.merge_all_windows();
-            if !self.hold_for_any_ocr_review() {
-                self.close_request = Some(CloseRequest::Quit);
-            }
-        } else {
-            // A clean quit: nothing is left to recover, and the last session remembers every
-            // window's files (the other windows go with the app).
-            self.merge_all_windows();
-            self.shutdown_recovery();
-        }
-    }
-
-    /// Ask for the user's attention when the "save changes?" question opens while PdfCraft is in
-    /// the background (Quit in the Dock menu, logging out, or an agent quitting), and withdraw the
-    /// request once the user comes back or the question is answered.
-    ///
-    /// The question holds up the quit the user asked for, so the request is critical, as AppKit
-    /// makes it for a modal panel that an inactive app presents: the Dock icon bounces until
-    /// PdfCraft is active, Windows flashes the taskbar button until the window is in front, and
-    /// X11 sets the urgency hint, which stays until it is reset. A question that opens in front
-    /// asks nothing, and neither does leaving it open: the user has seen it. Each document asked
-    /// about when quitting is a new question, so one that opens in the background asks even after
-    /// a question the user saw; a request that still stands carries over to it.
-    pub(crate) fn attend_save_prompt(&mut self, ctx: &egui::Context) {
-        let open = self.close_request.is_some();
-        let focused = ctx.input(|i| i.focused);
-        if self.save_prompt_attention {
-            if focused || !open {
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Reset));
-                self.save_prompt_attention = false;
-            }
-        } else if open && !self.save_prompt_seen && !focused {
-            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
-            self.save_prompt_attention = true;
-        }
-        self.save_prompt_seen = open;
-=======
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -584,6 +408,5 @@ mod tests {
         assert_eq!(app.close_requested(&egui::Context::default()), CloseDecision::Hold, "unsaved changes hold the close");
         assert!(app.dialogs.is_open::<UnsavedChangesDialog>(), "and the question is asked");
         assert_eq!(app.views.len(), 1);
->>>>>>> v0.23.2
     }
 }

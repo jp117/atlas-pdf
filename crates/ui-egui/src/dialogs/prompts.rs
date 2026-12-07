@@ -5,125 +5,6 @@ use pdfcraft_engine::DocId;
 
 use super::PdfCraftApp;
 
-<<<<<<< HEAD
-impl PromptButton {
-    const ORDER: [PromptButton; 3] = [PromptButton::DontSave, PromptButton::Cancel, PromptButton::Save];
-
-    fn position(self) -> usize {
-        Self::ORDER.iter().position(|b| *b == self).unwrap_or(2)
-    }
-
-    /// The button `by` places to the right (negative: left). Arrow keys stop at the ends.
-    fn step(self, by: isize) -> PromptButton {
-        let to = self.position().saturating_add_signed(by).min(Self::ORDER.len() - 1);
-        Self::ORDER.get(to).copied().unwrap_or(self)
-    }
-
-    /// The button after (or, with `back`, before) this one, wrapping round: Tab and Shift+Tab.
-    fn cycle(self, back: bool) -> PromptButton {
-        let n = Self::ORDER.len();
-        let to = if back { self.position().checked_sub(1).unwrap_or(n - 1) } else { (self.position() + 1) % n };
-        Self::ORDER.get(to).copied().unwrap_or(self)
-    }
-
-    /// What pressing the button answers.
-    fn answer(self) -> Option<bool> {
-        match self {
-            PromptButton::Save => Some(true),
-            PromptButton::DontSave => Some(false),
-            PromptButton::Cancel => None,
-        }
-    }
-}
-
-/// The "Save changes?" prompt's keys (issue #8), read before anything else can take them. Save is
-/// the button chosen when the prompt opens, so Enter saves; the arrow keys and Tab / Shift+Tab move
-/// the choice, and Enter or Space press the chosen button. Escape cancels. Don't save also has
-/// ⌘D / Ctrl+D, the macOS convention, and Alt+D / Alt+N, the mnemonics Windows and Linux desktops
-/// use for it. Returns the answer once one is given.
-pub(crate) fn save_prompt_key(ctx: &egui::Context, chosen: &mut PromptButton) -> Option<Option<bool>> {
-    use egui::{Key, Modifiers};
-    ctx.input_mut(|i| {
-        if i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Space) {
-            return Some(chosen.answer());
-        }
-        if i.consume_key(Modifiers::NONE, Key::Escape) {
-            return Some(None);
-        }
-        if [(Modifiers::COMMAND, Key::D), (Modifiers::ALT, Key::D), (Modifiers::ALT, Key::N)].into_iter().any(|(m, k)| i.consume_key(m, k)) {
-            return Some(Some(false));
-        }
-        // Shift+Tab before Tab: a key press matches a pattern that asks for fewer modifiers.
-        if i.consume_key(Modifiers::SHIFT, Key::Tab) {
-            *chosen = chosen.cycle(true);
-        } else if i.consume_key(Modifiers::NONE, Key::Tab) {
-            *chosen = chosen.cycle(false);
-        }
-        for (key, by) in [(Key::ArrowLeft, -1), (Key::ArrowUp, -1), (Key::ArrowRight, 1), (Key::ArrowDown, 1)] {
-            if i.consume_key(Modifiers::NONE, key) {
-                *chosen = chosen.step(by);
-            }
-        }
-        None
-    })
-}
-
-/// "Save changes?" when closing a tab or quitting with unsaved edits.
-pub(super) fn save_prompt(app: &mut PdfCraftApp, ctx: &egui::Context) {
-    let Some(req) = app.close_request else { return };
-    let index = match req {
-        CloseRequest::Tab(id) => app.asking_tab(id),
-        CloseRequest::Quit | CloseRequest::All | CloseRequest::Window => app.first_dirty(),
-    };
-    let Some(name) = index.and_then(|i| app.views.get(i)).and_then(|v| app.session.get(v.id)).map(|d| d.name.clone()) else {
-        // Nothing left to ask about (tab already gone or no dirty documents).
-        app.resolve_close(ctx, Some(false));
-        return;
-    };
-    let t = Tokens::get(ctx);
-    // Wrapping alone (#161) still let a long enough name (a web `?file=` URL has no limit) grow
-    // the prompt taller than the window (#236); 80 characters wrap to a few lines.
-    let shown = shorten_middle(&name, 80);
-    let mut choice: Option<Option<bool>> = None;
-    let modal = widgets::show_modal(ctx, "save_prompt", |ui| {
-        ui.set_width(420.0);
-        ui.horizontal(|ui| {
-            ui.add(crate::icons::image("save", 22.0, t.accent));
-            let title = ui.add(
-                egui::Label::new(
-                    egui::RichText::new(crate::i18n::fmt(tl!("Save changes to “{name}” before closing?"), &[("name", &shown)]))
-                        .font(theme::semibold(16.0)),
-                )
-                .wrap(),
-            );
-            if shown != name {
-                title.on_hover_text(&name);
-            }
-        });
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new(tl!("Your changes will be lost if you don't save them.")).color(t.text_muted));
-        ui.add_space(14.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let chosen = app.save_prompt_button;
-            if widgets::pill_button_marked(ui, tl!("Save"), true, chosen == PromptButton::Save).clicked() {
-                choice = Some(Some(true));
-            }
-            if widgets::pill_button_marked(ui, tl!("Cancel"), false, chosen == PromptButton::Cancel).clicked() {
-                choice = Some(None);
-            }
-            ui.add_space(24.0);
-            if widgets::pill_button_marked(ui, tl!("Don't save"), false, chosen == PromptButton::DontSave).clicked() {
-                choice = Some(Some(false));
-            }
-        });
-    });
-    if choice.is_none() && modal.should_close() {
-        choice = Some(None);
-    }
-    if let Some(c) = choice {
-        app.resolve_close(ctx, c);
-    }
-=======
 /// The host dialogs of the document prompts that are open, with what each one needs to be answered. A prompt is
 /// opened from its own pending state and taken by its id, so several can be open at once.
 #[derive(Default)]
@@ -144,7 +25,6 @@ pub(crate) struct OpenPrompts {
     pub(crate) lock_signatures: Option<DialogId>,
     /// The confirmation question before deleting pages.
     pub(crate) delete_pages: Option<DialogId>,
->>>>>>> v0.23.2
 }
 
 /// `name` cut to at most `max` characters by replacing its middle with "…", keeping the start and

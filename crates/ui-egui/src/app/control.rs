@@ -80,8 +80,6 @@ impl PdfCraftApp {
                     "tags" => Some(RightPanel::Tags),
                     "search" => Some(RightPanel::Search),
                     "compare" => Some(RightPanel::Compare),
-                    // Atlas fork.
-                    "takeoff" => Some(RightPanel::Takeoff),
                     "none" => None,
                     other => return Err(format!("unknown panel {other}")),
                 };
@@ -334,9 +332,6 @@ impl PdfCraftApp {
                 // `--quick select|hand|note|freetext|highlight|underline|strikeout|ink|line|arrow|square|circle`
                 self.quick_tool = match value {
                     "select" => QuickTool::Select,
-                    takeoff if takeoff.starts_with("takeoff-") => {
-                        crate::atlas::tool_from_name(takeoff).ok_or_else(|| format!("unknown tool {takeoff}"))?
-                    }
                     measure if measure.starts_with("measure-") => QuickTool::Measure(
                         measure_ui::Tool::from_name(measure.trim_start_matches("measure-")).ok_or_else(|| format!("unknown tool {measure}"))?,
                     ),
