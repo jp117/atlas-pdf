@@ -1,0 +1,36 @@
+# Atlas fork: craft-libs' crates/pages at the rev below, with Atlas's patches (vendor/README.md).
+# The workspace-inherited fields and dependencies are written out, so the crate builds outside
+# craft-libs' workspace; the craft-libs crates it uses come from the same rev as the rest.
+# craft-libs rev 9888a585552d872ec94734daf064f96a0a25c41e
+[package]
+name = "craft-pages"
+description = "Pages for the Craft document apps: page geometry, page setup, page ranges and numbering; with `ui`, the page view, thumbnails, page setup dialog, rulers' margin handles, header and footer zones and document tables."
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.95"
+repository = "https://github.com/storytold/craft-libs"
+autotests = false
+
+[lib]
+harness = false
+test = false
+doctest = false
+
+[features]
+suite = ["screen-testing", "craft-ui/suite"]
+default = []
+# The page widgets (`craft_pages::ui`), on craft-ui.
+ui = ["dep:craft-behavior", "dep:craft-keymap", "dep:craft-ui", "dep:craft-theme", "dep:egui", "dep:serde_json", "craft-text/ui"]
+screen-testing = ["ui", "craft-ui/testing"]
+
+[dependencies]
+craft-text = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", default-features = false }
+kurbo = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+craft-behavior = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", optional = true }
+craft-keymap = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", optional = true }
+craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", optional = true }
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "9888a585552d872ec94734daf064f96a0a25c41e", optional = true }
+egui = { version = "0.37", default-features = false, optional = true }

@@ -243,6 +243,10 @@ that skips them only gets harder to merge. Resolve each conflict by re-applying 
 - **Every `Atlas fork` hook.** `crates/atlas/tests/fork_hooks.rs` counts the marked lines in every
   file and fails when a merge drops one. When a hook moves (upstream split the file), update its
   `HOOKS` table in the merge; never lower a count without finding where the hook went.
+- **Atlas's craft-pages patches.** `vendor/craft-pages` is craft-libs' `crates/pages` at the pin
+  in its `Cargo.toml`, with Atlas's patches (vendor/README.md lists them). When upstream moves
+  its craft-libs pin, copy the new `crates/pages` over it and re-apply them, or drop the copy once
+  craft-libs has them.
 - **Tabs in several windows** are Atlas's own (`ui-egui/src/atlas/windows.rs`, `tear_off.rs`,
   `page_drop.rs`); upstream PdfCraft has one window. If upstream ships its own several-window
   design, take upstream's and drop ours with its hooks.

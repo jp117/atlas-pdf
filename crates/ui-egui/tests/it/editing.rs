@@ -2316,10 +2316,10 @@ fn zoomed_pages_in_view_are_rendered_at_the_size_drawn() {
         app.set_option(&egui::Context::default(), "organize", "on").unwrap();
         app.set_option(&egui::Context::default(), "grid-zoom", "300").unwrap();
     });
-    // The grid keeps each page picture in the shared thumbnail store.
+    // The grid keeps each page picture in the window's thumbnail store (Atlas fork: one per window).
     let picture = |h: &Harness<'static, PdfCraftApp>, page: usize| {
-        use craft::ui::primitives::textures::{Revision, ThumbnailOptions, Thumbnails};
-        Thumbnails::<usize>::in_context(&h.ctx, "page-thumbnails", ThumbnailOptions::new()).cache().state(&h.ctx, &page, Revision::of(&())).shown()
+        use craft::ui::primitives::textures::Revision;
+        craft::pages::ui::window_thumbnails(&h.ctx, egui::ViewportId::ROOT).cache().state(&h.ctx, &page, Revision::of(&())).shown()
     };
     let drawn = |h: &Harness<'static, PdfCraftApp>| {
         let texture = picture(h, 0)?;

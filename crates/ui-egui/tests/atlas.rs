@@ -259,3 +259,78 @@ fn the_layers_panel_groups_by_drawing() {
     h.get_by_role_and_label(Role::TreeItem, "A-DOOR");
     assert_eq!(shown(&h), [true; 5], "opening a group shows or hides nothing");
 }
+
+/// A document of two pages for a Pages panel, whose pictures are made at once and counted.
+struct CountedPages {
+    doc: u64,
+    renders: std::cell::Cell<usize>,
+}
+
+impl craft::ui::primitives::textures::ThumbSource<usize> for CountedPages {
+    fn revision(&self, page: &usize, _: &craft::ui::primitives::textures::ThumbRequest) -> craft::ui::primitives::textures::Revision {
+        craft::ui::primitives::textures::Revision::of(&(self.doc, page))
+    }
+
+    fn render(&self, _: &usize, _: &craft::ui::primitives::textures::ThumbRequest) -> craft::ui::primitives::textures::ThumbRender {
+        self.renders.set(self.renders.get() + 1);
+        craft::ui::primitives::textures::ThumbRender::Ready(egui::ColorImage::filled([8, 8], egui::Color32::WHITE))
+    }
+}
+
+impl craft::pages::ui::PageSource for CountedPages {
+    fn page_count(&self) -> usize {
+        2
+    }
+
+    fn page_size(&self, _: usize) -> craft::behavior::kurbo::Size {
+        craft::behavior::kurbo::Size::new(400.0, 300.0)
+    }
+}
+
+/// Two windows' Pages panels show different documents, whose pages share their keys (the page
+/// indices). Each window keeps its own pictures: once both panels have drawn, drawing them again
+/// makes none anew. With one store for both, each window replaced the other's pictures on every
+/// frame they both drew (a page drag between them repaints both), and both panels flashed.
+#[test]
+fn two_windows_pages_panels_keep_their_own_thumbnails() {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 900.0));
+    let input = move |viewport: egui::ViewportId| egui::RawInput {
+        viewport_id: viewport,
+        viewports: std::iter::once((viewport, egui::ViewportInfo::default())).collect(),
+        screen_rect: Some(screen),
+        ..Default::default()
+    };
+    // A desktop backend's immediate windows: each draws in a pass of its own.
+    egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| {
+        let mut draw = viewport.viewport_ui_cb;
+        ctx.run_ui(input(viewport.ids.this), |ui| draw(ui)).textures_delta.clear();
+    });
+    let ctx = egui::Context::default();
+    install_runtime(&ctx);
+    ctx.set_embed_viewports(false);
+
+    let (first, second) = (CountedPages { doc: 1, renders: 0.into() }, CountedPages { doc: 2, renders: 0.into() });
+    let panel = |ui: &mut egui::Ui, pages: &CountedPages| {
+        let mut picked = craft::behavior::Selection::default();
+        let _ =
+            craft::pages::ui::PageThumbnails::new("Pages", pages, &mut picked, 0, craft::ui::style::DataColor::new(egui::Color32::WHITE)).show(ui);
+    };
+    let second_window = egui::ViewportId::from_hash_of("second window");
+    let frame = || {
+        ctx.run_ui(input(egui::ViewportId::ROOT), |ui| {
+            panel(ui, &first);
+            ui.ctx().show_viewport_immediate(second_window, egui::ViewportBuilder::default(), |ui, _| panel(ui, &second));
+        })
+        .textures_delta
+        .clear();
+    };
+    for _ in 0..4 {
+        frame();
+    }
+    let made = (first.renders.get(), second.renders.get());
+    assert!(made.0 > 0 && made.1 > 0, "both panels drew their pages: {made:?}");
+    for _ in 0..4 {
+        frame();
+    }
+    assert_eq!((first.renders.get(), second.renders.get()), made, "no picture is made again");
+}

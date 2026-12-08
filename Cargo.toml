@@ -215,3 +215,8 @@ vello_common = { path = "vendor/vello_common" }
 vello_cpu = { path = "vendor/vello_cpu" }
 
 # END port-kit framework patch
+
+# Atlas fork: craft-pages is craft-libs' copy at the rev above, with Atlas's patches on top
+# (vendor/README.md lists them).
+[patch."https://github.com/storytold/craft-libs"]
+craft-pages = { path = "vendor/craft-pages" }
