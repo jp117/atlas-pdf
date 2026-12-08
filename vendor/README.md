@@ -208,3 +208,11 @@ resampled with its mask like any other image. Covered by
 | #5178 | Read OpenType-wrapped CFF programs for embedded simple fonts. | `open_type_cff_simple_font` |
 | #5199 | Preserve gray under nonseparable Color blending in vello_cpu. | `nonseparable_gray` |
 | #5228 | Blend supported isolated DeviceCMYK groups in their ink space. | `raster::tests::isolated_cmyk_groups` |
+
+## craft-pages
+
+Atlas fork: `craft-pages` is storytold/craft-libs `crates/pages` at the revision in its
+`Cargo.toml` (the root `Cargo.toml`'s pin), with the workspace-inherited fields written out and
+the package's tests left out. The root `[patch."https://github.com/storytold/craft-libs"]` points
+at it. When upstream moves its craft-libs pin, copy the new `crates/pages` here and re-apply the
+patches listed here.
