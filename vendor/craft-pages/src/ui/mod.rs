@@ -60,7 +60,7 @@ pub use text_selection::{
 };
 pub use thumbnails::{
     ORGANIZE_ZOOM, PageThumbnails, PageThumbnailsOutput, THUMBNAIL_ZOOM, ThumbnailArrangement, ThumbnailEvent, ThumbnailMarks, ThumbnailSection,
-    ThumbnailWords, moved_page,
+    ThumbnailWords, forget_window_thumbnails, moved_page, window_thumbnails,
 };
 pub use view::{
     GoTo, GoToPlace, PICTURE_REACH, PageBody, PageInsets, PageRegion, PageRevision, PageSnap, PageSource, PageView, PageViewOutput, PageViewState,

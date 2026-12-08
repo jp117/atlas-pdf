@@ -450,6 +450,7 @@ impl PdfCraftApp {
     /// after every window's pass; tests call it in place of a frame.
     pub fn apply_window_ops(&mut self, ctx: &egui::Context) {
         self.in_window(WindowId::ROOT, |app| {
+            let open = app.window_ids();
             let ops = std::mem::take(&mut app.windows.ops);
             let changed = !ops.is_empty();
             for op in ops {
@@ -465,6 +466,10 @@ impl PdfCraftApp {
             }
             // A window whose last tab was closed from its strip closes too.
             repair_windows(app);
+            // A closed window's viewport never shows again: free the thumbnails its Pages panel kept.
+            for closed in open.into_iter().filter(|&id| !app.has_window(id)) {
+                craft::pages::ui::forget_window_thumbnails(ctx, closed.viewport());
+            }
             if changed {
                 ctx.request_repaint();
             }

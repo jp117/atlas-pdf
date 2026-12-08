@@ -246,6 +246,19 @@ pub struct PageThumbnails<'a> {
     picks_beside_current: bool,
 }
 
+/// Atlas fork: the pictures of the Pages panels shown in the window (egui viewport) `viewport`. Each
+/// window has its own store: two windows show different documents under the same keys (page
+/// indices), so one store for both had each window replace the other's pictures on every pass they
+/// shared, and both panels flashed.
+pub fn window_thumbnails(ctx: &egui::Context, viewport: egui::ViewportId) -> Thumbnails<usize> {
+    Thumbnails::<usize>::in_context(ctx, ("page-thumbnails", viewport), ThumbnailOptions::new().max_side(texture_side(ctx)))
+}
+
+/// Atlas fork: frees the pictures the Pages panels of the closed window `viewport` kept.
+pub fn forget_window_thumbnails(ctx: &egui::Context, viewport: egui::ViewportId) {
+    window_thumbnails(ctx, viewport).retain(ctx, |_| false);
+}
+
 impl<'a> PageThumbnails<'a> {
     /// Thumbnails of `source`'s pages, named `label`; `picked` is the set page commands act on, kept by the app. A page
     /// whose picture is still loading shows the document's `paper`.
@@ -485,7 +498,7 @@ impl<'a> PageThumbnails<'a> {
             grid = editing(grid, &words, organize, new_page, insert_label);
         }
         let ctx = ui.ctx().clone();
-        let thumbnails = Thumbnails::<usize>::in_context(&ctx, "page-thumbnails", ThumbnailOptions::new().max_side(texture_side(&ctx)));
+        let thumbnails = window_thumbnails(&ctx, ctx.viewport_id()); // Atlas fork: one store per window.
         let shown = grid.show_items(ui, &tiles, &mut |&page, _| {
             let page_label = source.page_label(page);
             let page_marks = marks.map(|marks| marks(page)).unwrap_or_default();

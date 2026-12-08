@@ -215,4 +215,12 @@ Atlas fork: `craft-pages` is storytold/craft-libs `crates/pages` at the revision
 `Cargo.toml` (the root `Cargo.toml`'s pin), with the workspace-inherited fields written out and
 the package's tests left out. The root `[patch."https://github.com/storytold/craft-libs"]` points
 at it. When upstream moves its craft-libs pin, copy the new `crates/pages` here and re-apply the
-patches listed here.
+patches below.
+
+1. `src/ui/thumbnails.rs`, with the re-exports in `src/ui/mod.rs`: `PageThumbnails` keeps its
+   pictures in one store per window (egui viewport) instead of one per app
+   (`window_thumbnails`), and `forget_window_thumbnails` frees a closed window's store. Atlas PDF
+   shows a Pages panel in each window, and two windows show different documents under the same
+   keys (page indices), so with one store each window replaced the other's pictures on every
+   frame both drew, and both panels flashed. `two_windows_pages_panels_keep_their_own_thumbnails`
+   in `crates/ui-egui/tests/atlas.rs` covers it.
