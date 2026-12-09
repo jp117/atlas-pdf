@@ -16,7 +16,7 @@ use craft_ui::buttons::Button;
 use craft_ui::contract::{Props as _, Show as _, clicked};
 use craft_ui::patterns::form_dialogs::{DialogFields, Param, ParamKind};
 use craft_ui::runtime::env::Label;
-use pdfcraft_atlas::print_rules::{self, Conflict, LoadedRules, Plan, PrinterRules, Selected, SizeGroup};
+use pdfcraft_atlas::print_rules::{self, Conflict, LoadedRules, Plan, PrinterRules, Selected, SizeGroup, Usual};
 use pdfcraft_engine::print::{self, PAPERS, SizeMode};
 
 use super::printer_papers::{self, PaperRead, PaperSwap};
@@ -107,10 +107,10 @@ pub struct JobRow {
 
 impl JobRow {
     /// A row for `group`, keeping what the person chose in `old`.
-    fn new(group: &SizeGroup, last_paper: usize, old: &[JobRow]) -> Self {
+    fn new(group: &SizeGroup, last_paper: usize, usual: Option<&Usual>, old: &[JobRow]) -> Self {
         // `as` saturates, and sizes are finite and at most what the plan accepted.
         let key = (group.paper, (group.size.0.round() as i64, group.size.1.round() as i64));
-        let choice = print_rules::choose(group, last_paper);
+        let choice = print_rules::choose(group, last_paper, usual);
         let kept = old.iter().find(|row| row.key == key);
         let printer_picked = kept.is_some_and(|row| row.printer_picked);
         let paper_picked = kept.is_some_and(|row| row.paper_picked);
@@ -234,8 +234,8 @@ pub(crate) fn restore(routing: &mut PrintRouting, settings: &crate::settings::Pr
     }
 }
 
-/// Print has opened: start following the rules, when there are any to follow. The printer picked
-/// last time and the paper used last time don't carry over: the pages decide.
+/// Print has opened: start following the rules, when there are any to follow. The pages decide the
+/// printer and paper; the printer used last only stands in for office-size pages no rule covers.
 pub(crate) fn on_open(app: &mut PdfCraftApp) {
     // Preferences reads the file again next time, in case it changed.
     app.atlas.print.editor = None;
@@ -581,7 +581,7 @@ fn apply(d: &mut PrintDraft) {
     };
     d.routing.split = false;
     d.routing.rows.clear();
-    let choice = print_rules::choose(group, last);
+    let choice = print_rules::choose(group, last, usual(d).as_ref());
     d.routing.reason = Some(choice.reason);
     d.routing.must_choose = choice.printer.is_none();
     if !d.printer_picked {
@@ -608,6 +608,14 @@ fn apply(d: &mut PrintDraft) {
     }
 }
 
+/// The printer for office-size pages no rule covers: the office printer printed to last, else the
+/// system default. Nothing until the printer list is in.
+fn usual(d: &PrintDraft) -> Option<Usual> {
+    let r = &d.routing;
+    let installed: Vec<&str> = r.printers.iter().map(String::as_str).collect();
+    print_rules::usual_printer(&r.rules, d.setups.iter().map(|(printer, _)| printer.as_str()), r.default_printer.as_deref(), &installed)
+}
+
 /// Pages of several sizes: one job per size, unless the person chose one paper or the layout puts
 /// pages on other papers on purpose. Never scaled to one size without being asked.
 fn apply_mixed(d: &mut PrintDraft) {
@@ -625,8 +633,11 @@ fn apply_mixed(d: &mut PrintDraft) {
     }
     let old = std::mem::take(&mut r.rows);
     if r.plan.can_split() {
-        r.rows = r.plan.groups.iter().map(|group| JobRow::new(group, r.last_used_paper, &old)).collect();
+        let usual = usual(d);
+        let r = &mut d.routing;
+        r.rows = r.plan.groups.iter().map(|group| JobRow::new(group, r.last_used_paper, usual.as_ref(), &old)).collect();
     }
+    let r = &mut d.routing;
     r.reason = Some(format!("Mixed page sizes: {}.", r.plan.breakdown()));
     r.must_choose = !r.split;
     if !d.printer_picked {
