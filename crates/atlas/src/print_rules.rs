@@ -140,6 +140,13 @@ impl PrinterRules {
         }
     }
 
+    /// Whether a rule sends a wide-format paper to this printer: a roll printer.
+    pub fn is_roll_printer(&self, printer: &str) -> bool {
+        self.rules
+            .iter()
+            .any(|r| r.printer == printer && paper_named(&r.paper).and_then(|p| PAPERS.get(p)).is_some_and(|(_, size)| is_wide_format(*size)))
+    }
+
     /// The printer the rules give a paper.
     pub fn printer_for(&self, paper: usize) -> Option<&str> {
         let name = PAPERS.get(paper)?.0;
@@ -395,8 +402,8 @@ fn route(paper: Option<usize>, rules: &PrinterRules, printers: Option<&[&str]>) 
 /// What to preselect for one size of page, and why.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
-    /// The printer, when a rule gives an installed one. Otherwise the person chooses: there is no
-    /// fallback to the default printer or the last one used.
+    /// The printer, when a rule gives an installed one, or the usual printer for office-size pages
+    /// no rule covers ([`usual_printer`]). Otherwise the person chooses.
     pub printer: Option<String>,
     /// The paper. The size detected from the PDF when it is a standard paper; only a size that
     /// isn't one takes the last-used paper, and [`Choice::reason`] says so.
@@ -406,13 +413,57 @@ pub struct Choice {
     pub reason: String,
 }
 
-/// The choice for `group`, with `last_paper` the paper used last.
-pub fn choose(group: &SizeGroup, last_paper: usize) -> Choice {
+/// The printer office-size pages go to when no rule covers them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Usual {
+    /// The office printer printed to last.
+    LastUsed(String),
+    /// The system's default printer.
+    SystemDefault(String),
+}
+
+impl Usual {
+    pub fn printer(&self) -> &str {
+        match self {
+            Usual::LastUsed(printer) | Usual::SystemDefault(printer) => printer,
+        }
+    }
+}
+
+/// The printer to use for office-size pages no rule covers: the installed printer printed to most
+/// recently, else the system default, skipping any printer a rule gives a wide-format paper (its
+/// roll is no place for a letter). `recent` is most recent first.
+pub fn usual_printer<'a>(
+    rules: &PrinterRules,
+    recent: impl IntoIterator<Item = &'a str>,
+    default: Option<&str>,
+    installed: &[&str],
+) -> Option<Usual> {
+    let office = |printer: &&str| installed.contains(printer) && !rules.is_roll_printer(printer);
+    let last = recent.into_iter().find(office).map(|printer| Usual::LastUsed(printer.to_string()));
+    last.or_else(|| default.filter(office).map(|printer| Usual::SystemDefault(printer.to_string())))
+}
+
+/// The choice for `group`, with `last_paper` the paper used last and `usual` the printer for
+/// office-size pages no rule covers ([`usual_printer`]). Wide-format pages without a rule, and
+/// pages whose rule names a printer that isn't installed, still ask.
+pub fn choose(group: &SizeGroup, last_paper: usize, usual: Option<&Usual>) -> Choice {
+    let usual = usual.filter(|_| group.route == Route::NoRule && !group.wide_format());
     let printer = match &group.route {
         Route::Ready(printer) => Some(printer.clone()),
-        Route::NoRule | Route::Missing(_) => None,
+        Route::NoRule | Route::Missing(_) => usual.map(|usual| usual.printer().to_string()),
     };
-    let mut reason = group.reason();
+    let mut reason = match usual {
+        Some(usual) => {
+            let which = match usual {
+                Usual::LastUsed(_) => "the printer used last",
+                Usual::SystemDefault(_) => "the default printer",
+            };
+            let standard = if group.paper.is_some() { "" } else { " isn't a standard paper and" };
+            format!("{} detected. It{standard} has no printer rule, so it goes to {}, {which}.", group.size_name(), usual.printer())
+        }
+        None => group.reason(),
+    };
     if group.paper.is_none() {
         reason.push_str(&format!(" The paper shown is the last one used: {}.", paper_label(last_paper)));
     }
@@ -565,26 +616,48 @@ mod tests {
     #[test]
     fn the_last_paper_is_used_only_for_a_size_no_standard_paper_matches() {
         let letter = paper("Letter");
-        let choice = choose(&starter_plan(&[ARCH_C]).groups[0], letter);
+        let choice = choose(&starter_plan(&[ARCH_C]).groups[0], letter, None);
         assert_eq!((choice.paper, choice.printer.as_deref(), choice.actual), (paper("ARCH C"), Some(CANON_C), true));
         assert!(!choice.reason.contains("last"), "{}", choice.reason);
 
         // A standard size no rule covers keeps its own paper, and asks for the printer.
-        let ansi_d = choose(&starter_plan(&[(1584.0, 2448.0)]).groups[0], letter);
+        let ansi_d = choose(&starter_plan(&[(1584.0, 2448.0)]).groups[0], letter, None);
         assert_eq!((ansi_d.paper, ansi_d.printer), (paper("ANSI D"), None));
         assert_eq!(ansi_d.reason, "22 x 34 detected, and no printer rule covers it. Choose a printer.");
 
         // A size that is no paper at all takes the last one, and says so.
-        let odd = choose(&starter_plan(&[(1440.0, 2160.0)]).groups[0], letter);
+        let odd = choose(&starter_plan(&[(1440.0, 2160.0)]).groups[0], letter, None);
         assert_eq!((odd.paper, odd.printer), (letter, None));
         assert!(odd.reason.contains("20 x 30 in detected") && odd.reason.contains("the last one used: US Letter"), "{}", odd.reason);
+    }
+
+    /// Office-size pages no rule covers go to the office printer used last, then the default; a
+    /// roll printer never stands in, and wide-format pages still ask.
+    #[test]
+    fn office_pages_no_rule_covers_go_to_the_usual_printer() {
+        const SHARP: &str = "Sharp MX";
+        let rules = PrinterRules { rules: PrinterRules::starter().rules.into_iter().filter(|r| r.printer != OFFICE).collect() };
+        let installed = [OFFICE, CANON_C, CANON_D, SHARP];
+        let usual = |recent: &[&'static str], default| usual_printer(&rules, recent.iter().copied(), default, &installed);
+        assert_eq!(usual(&[SHARP, OFFICE], Some(OFFICE)), Some(Usual::LastUsed(SHARP.into())));
+        assert_eq!(usual(&[CANON_D, "Gone", SHARP], Some(OFFICE)), Some(Usual::LastUsed(SHARP.into())), "past a roll printer and a missing one");
+        assert_eq!(usual(&[CANON_C], Some(OFFICE)), Some(Usual::SystemDefault(OFFICE.into())));
+        assert_eq!(usual(&[], Some(CANON_D)), None, "not even when it is the default");
+
+        let letter = plan(&[LETTER], &[0], &rules, Some(&installed));
+        let choice = choose(&letter.groups[0], paper("Letter"), Some(&Usual::LastUsed(SHARP.into())));
+        assert_eq!((choice.printer.as_deref(), choice.paper), (Some(SHARP), paper("Letter")));
+        assert!(choice.reason.contains(SHARP) && choice.reason.contains("used last"), "{}", choice.reason);
+
+        let ansi_d = plan(&[(1584.0, 2448.0)], &[0], &rules, Some(&installed));
+        assert_eq!(choose(&ansi_d.groups[0], paper("Letter"), Some(&Usual::LastUsed(SHARP.into()))).printer, None, "wide-format asks");
     }
 
     #[test]
     fn a_rule_for_a_printer_that_is_gone_asks_instead_of_falling_back() {
         let group = &plan(&[ARCH_C], &[0], &PrinterRules::starter(), Some(&[OFFICE])).groups[0];
         assert_eq!(group.route, Route::Missing(CANON_C.into()));
-        let choice = choose(group, paper("Letter"));
+        let choice = choose(group, paper("Letter"), Some(&Usual::SystemDefault(OFFICE.into())));
         assert_eq!((choice.printer, choice.paper), (None, paper("ARCH C")));
         assert!(choice.reason.contains("isn't installed"), "{}", choice.reason);
         // While the list isn't in, nothing is called missing yet.
@@ -623,7 +696,7 @@ mod tests {
         assert!(got.breakdown().len() < 300);
         for group in &got.groups {
             assert_eq!(group.route, Route::NoRule);
-            let _ = choose(group, usize::MAX);
+            let _ = choose(group, usize::MAX, Some(&Usual::LastUsed(OFFICE.into())));
         }
         assert_eq!(plan(&sizes, &[], &PrinterRules::starter(), None), Plan::default());
     }

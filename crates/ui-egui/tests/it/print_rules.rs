@@ -182,6 +182,38 @@ fn a_standard_size_with_no_rule_asks_for_a_printer_and_keeps_its_paper() {
     assert!(h.state_mut().print_now(&ctx).is_err(), "print_now refuses too");
 }
 
+/// Office-size pages no rule covers go to the default printer, then to the office printer used
+/// last, without asking and without a warning.
+#[test]
+fn letter_pages_no_rule_covers_go_to_the_usual_printer() {
+    const SHARP: &str = "Sharp MX-3070V";
+    const WITH_SHARP: &[&str] = &[OFFICE, CANON_D, CANON_C, SHARP];
+    let mut h = rig_with(&[LETTER], WITH_SHARP, |app| {
+        let rules = PrinterRules::starter().rules.into_iter().filter(|r| r.printer != OFFICE).collect();
+        app.use_print_rules(PrinterRules { rules });
+    });
+    let sent: Arc<Mutex<Vec<spool::Job>>> = Arc::default();
+    let spooled = sent.clone();
+    h.state_mut().spooler = Some(Arc::new(move |_pdf: &[u8], job: &spool::Job| {
+        spooled.lock().unwrap().push(job.clone());
+        Ok(String::new())
+    }));
+    open_print(&mut h);
+    assert_eq!(h.state().print_draft.printer.as_deref(), Some(OFFICE), "the default printer");
+    h.get_by_label(&format!("Letter detected. It has no printer rule, so it goes to {OFFICE}, the default printer."));
+    assert!(is_print_enabled(&h));
+
+    choose_printer(&mut h, SHARP);
+    assert!(is_print_enabled(&h), "no rule to go against");
+    h.ok();
+    h.settle();
+    assert_eq!(sent.lock().unwrap()[0].printer.as_deref(), Some(SHARP));
+
+    open_print(&mut h);
+    assert_eq!(h.state().print_draft.printer.as_deref(), Some(SHARP), "the printer used last");
+    assert!(is_print_enabled(&h));
+}
+
 /// A size that is no paper at all takes the last paper, and says so.
 #[test]
 fn a_size_no_paper_matches_uses_the_last_paper_and_says_so() {

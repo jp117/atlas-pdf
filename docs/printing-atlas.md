@@ -47,7 +47,8 @@ paper is that paper. Changing which pages to print chooses again.
 | The pages are | Printer | Paper | What Print says |
 |---|---|---|---|
 | A size with a rule | The rule's | The size detected | `18 x 24 detected: Canon TX-3200 18x24` |
-| A standard size with no rule | You choose | The size detected | `22 x 34 detected, and no printer rule covers it. Choose a printer.` |
+| An office size (up to 11 in on the short side) with no rule | The office printer you used last, else the default printer | The size detected | `Letter detected. It has no printer rule, so it goes to …, the printer used last.` |
+| A wide-format standard size with no rule | You choose | The size detected | `22 x 34 detected, and no printer rule covers it. Choose a printer.` |
 | No standard size | You choose | The last paper used | `20 x 30 in detected. … The paper shown is the last one used: ARCH D (24 x 36 in).` |
 | A size whose rule names a printer that isn't installed | You choose | The size detected | `18 x 24 detected, but the printer rule names …, which isn't installed. Choose a printer.` |
 | Several sizes | One per size | One per size | `Mixed page sizes: 2 pages 18 x 24, 1 page Letter, 1 page 24 x 36.` |
@@ -56,8 +57,11 @@ paper is that paper. Changing which pages to print chooses again.
   Other pages keep the layout you last used.
 - **The last-used paper never overrides the size detected.** It only fills in for a size that matches
   no standard paper, and Print says so.
-- **There's no silent fallback.** When the rules can't choose, Print stays disabled until you pick a
-  printer. It doesn't use the default printer or the last one used.
+- **Office sizes with no rule go to your usual printer.** That's the printer you last printed to, or
+  the default printer if you haven't printed yet. A roll printer, meaning one that a rule gives a
+  wide-format paper, never counts. Print names the printer it picked.
+- **Wide-format drawings never fall back.** When no rule covers a wide-format size, or the rule's
+  printer isn't installed, Print stays disabled until you pick a printer.
 - **You can override the printer and paper for a job.** The next print starts from the rules again.
 
 ### When the printer and paper go against the rules
