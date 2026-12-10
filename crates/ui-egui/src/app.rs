@@ -860,6 +860,7 @@ impl PdfCraftApp {
         }
         self.reopen_returned_rename(ctx);
         crate::windows::settle_presign(self, ctx); // Atlas fork: in its document's window.
+        crate::atlas::drawing_compare::pass(self, ctx); // Atlas fork: Compare drawing sets….
         self.sync_titles(ctx);
     }
 
