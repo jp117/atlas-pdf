@@ -133,7 +133,7 @@ const HOOKS: &[(&str, usize)] = &[
     ("vendor/hayro-syntax/src/page.rs", 1),
     ("vendor/hayro-syntax/src/xref.rs", 2),
     ("vendor/hayro/src/renderer.rs", 20),
-    ("xtask/src/layers.rs", 2),
+    ("xtask/src/layers.rs", 3),
 ];
 
 /// Folders that are never part of the source: build output, local-only notes, checkouts and
