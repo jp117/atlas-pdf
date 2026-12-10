@@ -112,6 +112,8 @@ pub const SIDEWAYS: &[(&str, &str)] = &[
     ("automation", "platform"),
     // Atlas fork: the printer rules read the paper list.
     ("atlas", "print"),
+    // Atlas fork: the drawing compare builds its overlay from the sheets as form XObjects.
+    ("atlas", "organize"),
 ];
 
 /// External crates that constitute a UI toolkit / windowing dependency (prefix match with `*`).

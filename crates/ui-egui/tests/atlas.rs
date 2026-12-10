@@ -334,3 +334,31 @@ fn two_windows_pages_panels_keep_their_own_thumbnails() {
     }
     assert_eq!((first.renders.get(), second.renders.get()), made, "no picture is made again");
 }
+
+/// Atlas ▸ Compare drawing sets… compares the active document with an older one picked in its
+/// dialog, off the GUI thread, and opens the overlay as a new tab with the changes in the
+/// Comments panel.
+#[test]
+fn compare_drawing_sets_opens_the_overlay_with_the_changes_as_comments() {
+    let mut h = harness_with(PDF.to_vec());
+    let ctx = h.ctx.clone();
+    // The newer issue draws what the older, blank sheet lacks.
+    h.state_mut().open_bytes(&ctx, "new.pdf", None, drawing_set()).unwrap();
+    h.run_steps(4);
+    h.get_by_label("Atlas").click();
+    h.run_steps(2);
+    h.get_by_label("Compare drawing sets…").click();
+    h.run_steps(6);
+    h.get_by_label("Old set");
+    h.get_by_label("Compare").click();
+    let mut waited = 0;
+    while h.state().views.len() < 3 && waited < 600 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        h.run_steps(1);
+        waited += 1;
+    }
+    let s = h.state();
+    let overlay = s.views.last().and_then(|v| s.session.get(v.id)).expect("the overlay opened");
+    assert_eq!(overlay.name, "Compare - new.pdf");
+    assert_eq!(side_panel(&h).as_deref(), Some("Comments"));
+}

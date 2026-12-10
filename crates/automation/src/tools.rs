@@ -1858,6 +1858,7 @@ pub fn tools() -> Vec<ToolDef> {
     // Atlas fork: takeoff tools.
     .chain(crate::atlas::tools())
     .chain(crate::atlas_print::tools())
+    .chain(crate::atlas_compare::tools())
     .collect()
 }
 

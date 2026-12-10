@@ -951,6 +951,8 @@ impl Automation {
             "takeoff_update" => self.takeoff_update(&a)?,
             "takeoff_export" => self.takeoff_export(&a)?,
             "print_plan" => self.print_plan(&a)?,
+            // Atlas fork: comparing two issues of a drawing set.
+            "drawing_compare" => self.drawing_compare(&a)?,
             "print_rules" => self.print_rules()?,
             "print_rules_set" => self.print_rules_set(&a)?,
             "comments_copy" => self.comments_copy(&a)?,

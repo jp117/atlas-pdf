@@ -34,10 +34,14 @@
 //! `workflows/combine_ui/session.rs` (Combine files in the main window), `dialogs/rename_ui.rs`
 //! and `control/host.rs` (the window list).
 //!
+//! Atlas ▸ Compare drawing sets… (`drawing_compare`) comes in through the Atlas menu's commands
+//! and `app.rs` (its pass, once per frame).
+//!
 //! Page thumbnails dragged from one window's Pages panel into another window's document
 //! (`page_drop`) come in through `panels/pages.rs` (the panel's target, and its body for the
 //! windows drawn inside the main one, with `panels.rs`) and `canvas.rs` (the page view's target).
 
+pub(crate) mod drawing_compare;
 mod layers_panel;
 mod menu_room;
 pub(crate) mod page_drop;
@@ -92,6 +96,10 @@ pub(crate) struct AtlasState {
     pub(crate) maximize: Vec<windows::WindowId>,
     /// Pages let go over another window this frame, copied there once every window has drawn.
     pub(crate) page_drop: Option<page_drop::PageDrop>,
+    /// The drawing comparison running in the background.
+    pub(crate) compare: Option<drawing_compare::Job>,
+    /// Compare drawing sets… was chosen: its dialog opens in the next pass, which has the context.
+    pub(crate) compare_asked: bool,
 }
 
 impl AtlasState {
@@ -162,6 +170,7 @@ fn restatus_selected(app: &mut PdfCraftApp, status: Status) -> Option<Edit> {
 /// The Atlas menu's commands: a takeoff tool, the Takeoff panel and the CSV export.
 const PANEL_COMMAND: &str = "atlas.takeoff_panel";
 const EXPORT_COMMAND: &str = "atlas.export_csv";
+const COMPARE_COMMAND: &str = "atlas.compare_drawings";
 
 fn tool_command(status: Status) -> &'static str {
     match status {
@@ -177,7 +186,7 @@ fn tool_of_command(id: &str) -> Option<Status> {
 
 /// Whether `id` is one of the Atlas menu's commands.
 pub(crate) fn is_menu_command(id: &str) -> bool {
-    id == PANEL_COMMAND || id == EXPORT_COMMAND || tool_of_command(id).is_some()
+    id == PANEL_COMMAND || id == EXPORT_COMMAND || id == COMPARE_COMMAND || tool_of_command(id).is_some()
 }
 
 /// The Atlas commands for the catalog, each with its default chords: the takeoff tools take the
@@ -195,6 +204,7 @@ pub(crate) fn command_defs() -> Vec<(CommandDef, Vec<Chord>)> {
         .collect();
     defs.push((CommandDef::new(CommandRef::new(PANEL_COMMAND), "Takeoff panel", Scope::app()).with_icon("list-checks"), Vec::new()));
     defs.push((CommandDef::new(CommandRef::new(EXPORT_COMMAND), "Export takeoff as CSV…", Scope::app()).with_icon("file-output"), Vec::new()));
+    defs.push((CommandDef::new(CommandRef::new(COMPARE_COMMAND), "Compare drawing sets…", Scope::app()).with_icon("git-compare"), Vec::new()));
     defs
 }
 
@@ -212,7 +222,7 @@ fn opacity_digit(status: Status) -> OpacityDigit {
 /// The Atlas commands, and the opacity keys they turn off, for their state rows.
 pub(crate) fn commands() -> impl Iterator<Item = CommandRef> {
     let opacity = Status::ALL.into_iter().map(|s| opacity_digit(s).id());
-    Status::ALL.into_iter().map(tool_command).chain([PANEL_COMMAND, EXPORT_COMMAND]).chain(opacity).map(CommandRef::new)
+    Status::ALL.into_iter().map(tool_command).chain([PANEL_COMMAND, EXPORT_COMMAND, COMPARE_COMMAND]).chain(opacity).map(CommandRef::new)
 }
 
 /// An Atlas command's state, or `None` for another command. The opacity keys the takeoff tools
@@ -227,6 +237,9 @@ pub(crate) fn command_state(app: &PdfCraftApp, command: &CommandRef) -> Option<C
         return None;
     }
     let has_doc = app.active_ids().is_some();
+    if id == COMPARE_COMMAND {
+        return Some(CommandState::new().enabled(drawing_compare::can_start(app)).hint_alone(true));
+    }
     let state = CommandState::new().enabled(id == PANEL_COMMAND || has_doc).hint_alone(true);
     Some(match tool_of_command(id) {
         Some(status) => state.checked(app.quick_tool == QuickTool::Takeoff(status)),
@@ -259,13 +272,16 @@ pub(crate) fn run_command(app: &mut PdfCraftApp, fired: &Fired) -> bool {
         }
     } else if id == PANEL_COMMAND {
         open_panel(app);
+    } else if id == COMPARE_COMMAND {
+        app.atlas.compare_asked = true;
     } else {
         takeoff_panel::export_csv(app);
     }
     true
 }
 
-/// The Atlas menu: the takeoff tools, the Takeoff panel and the CSV export. The tools' digits
+/// The Atlas menu: the takeoff tools, the Takeoff panel and the CSV export, then Compare drawing
+/// sets…. The tools' digits
 /// show as their shortcuts; a bare digit never becomes a native menu's key equivalent.
 pub(crate) fn menu() -> Menu {
     let mut tools: Vec<Node> = Status::ALL
@@ -275,7 +291,7 @@ pub(crate) fn menu() -> Menu {
     tools.push(Node::Separator);
     tools.push(Item::new(PANEL_COMMAND, "Takeoff panel").into());
     tools.push(Item::new(EXPORT_COMMAND, "Export takeoff as CSV…").into());
-    Menu::new("Atlas", vec![Node::submenu("Takeoff", tools)])
+    Menu::new("Atlas", vec![Node::submenu("Takeoff", tools), Item::new(COMPARE_COMMAND, "Compare drawing sets…").into()])
 }
 
 /// The takeoff tools under the floating toolbar's tools: a divider, then a green, a yellow and a

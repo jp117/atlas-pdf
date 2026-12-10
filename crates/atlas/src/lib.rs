@@ -5,6 +5,8 @@
 //! - [`layers`]: group CAD layer names (NCS discipline designators, xref prefixes, per-page
 //!   containers from combined files) and turn panel actions into layer visibility changes.
 //!   Pure logic.
+//! - [`drawing_compare`]: compare two issues of a drawing set, sheet by sheet, and build an
+//!   overlay of them with the changes marked.
 //! - [`brand`]: the app's name, the name of its per-user folders and its Linux desktop id.
 //! - [`desktop_entry`]: the launcher entry the Linux AppImage writes for itself.
 //! - [`print_rules`]: which printer and paper a document's pages belong on.
@@ -16,6 +18,7 @@
 
 pub mod brand;
 pub mod desktop_entry;
+pub mod drawing_compare;
 pub mod layers;
 pub mod print_rules;
 pub mod printer_papers;

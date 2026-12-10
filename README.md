@@ -180,6 +180,7 @@ code is kept out of upstream files so merges stay cheap:
 | `crates/ui-egui/src/atlas/tear_off.rs`    | A dragged-out tab carried in its own window, across monitors      |
 | `crates/ui-egui/src/atlas/page_drop.rs`   | Page thumbnails dropped into another window's document            |
 | `crates/ui-egui/src/atlas/updates.rs`, `platform/updates.rs` | Update check and install from Atlas PDF's releases |
+| `crates/atlas/src/drawing_compare{,/overlay,/run}.rs`, `crates/ui-egui/src/atlas/drawing_compare.rs`, `crates/automation/src/atlas_compare.rs` | Atlas ▸ Compare drawing sets… and `drawing_compare`: sheets paired by sheet number, text matched by position, an overlay PDF (old red, new blue) with each change as a comment |
 
 Upstream files carry one- to three-line hooks, each marked `Atlas fork`:
 - `engine/src/{edit,edit/labels,edit/run,history,document,comments,error}.rs`: the takeoff edits
