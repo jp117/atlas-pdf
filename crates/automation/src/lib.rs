@@ -22,6 +22,8 @@ mod a11y;
 mod atlas;
 // Atlas fork: printing by the printer rules.
 mod atlas_print;
+// Atlas fork: comparing two issues of a drawing set.
+mod atlas_compare;
 mod batch;
 mod bates;
 mod comments;
