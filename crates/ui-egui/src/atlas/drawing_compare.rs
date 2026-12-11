@@ -2,6 +2,10 @@
 //! dialog picks the old one among the open documents, and the comparison runs off the GUI thread
 //! with its progress on a card. The overlay it builds (`pdfcraft_atlas::drawing_compare`) opens as
 //! a new tab with the Comments panel listing every change.
+//!
+//! The old set may be open in another window. The dialog, the progress card and the overlay
+//! belong to the window the compare was chosen in, so each step runs with that window's state in
+//! place (`PdfCraftApp::in_window`): the pass itself runs with the main window's.
 
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
@@ -9,6 +13,7 @@ use pdfcraft_atlas::drawing_compare::run::{Options, Outcome};
 use pdfcraft_engine::DocId;
 
 use crate::notices::{self, ProgressKey, ProgressNotice};
+use crate::windows::WindowId;
 use crate::{PdfCraftApp, RightPanel};
 
 /// The key the dialog files its answer under.
@@ -16,6 +21,8 @@ const DIALOG_KEY: &str = "atlas.compare_drawings";
 
 /// A comparison running in the background.
 pub(crate) struct Job {
+    /// The window the compare was chosen in, where its card and overlay show.
+    window: WindowId,
     /// The new issue's name, for the overlay's.
     name: String,
     /// Sheets done and sheets in all, as the worker counts them.
@@ -24,18 +31,32 @@ pub(crate) struct Job {
     result: std::sync::mpsc::Receiver<Result<Outcome, String>>,
 }
 
-/// Whether the active document has another open document to be compared with, and no
-/// comparison is running.
+/// Whether the active document has another open document, in any window, to be compared with,
+/// and no comparison is running or being set up.
 pub(crate) fn can_start(app: &PdfCraftApp) -> bool {
-    app.atlas.compare.is_none() && app.active_ids().is_some() && app.views.len() >= 2
+    app.atlas.compare.is_none() && app.atlas.compare_dialog.is_none() && app.active_ids().is_some() && open_documents(app).len() >= 2
+}
+
+/// Every open document, in every window, this window's first.
+fn open_documents(app: &PdfCraftApp) -> Vec<DocId> {
+    let mut ids: Vec<DocId> = Vec::new();
+    for id in app.views.iter().chain(crate::windows::parked_views(app)).map(|v| v.id) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 /// Open the dialog: the old set among the other open documents, and whether the overlay keeps
 /// only the sheets that changed.
 pub(crate) fn open_dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let Some((_, new)) = app.active_ids() else { return };
-    let others: Vec<(String, String)> =
-        app.views.iter().filter(|v| v.id != new).filter_map(|v| app.session.get(v.id).map(|d| (d.id.0.to_string(), d.name.clone()))).collect();
+    let others: Vec<(String, String)> = open_documents(app)
+        .into_iter()
+        .filter(|&id| id != new)
+        .filter_map(|id| app.session.get(id).map(|d| (d.id.0.to_string(), d.name.clone())))
+        .collect();
     if others.is_empty() {
         app.notify_error("Open the older issue of the drawing set first, then compare from the newer one.");
         return;
@@ -61,22 +82,38 @@ pub(crate) fn open_dialog(app: &mut PdfCraftApp, ctx: &egui::Context) {
             )
     });
     crate::dialogs::host::open(app, dialog);
+    app.atlas.compare_dialog = Some(app.current_window());
 }
 
 /// Once per frame: start the comparison the dialog asked for, and follow a running one.
 pub(crate) fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
-    if std::mem::take(&mut app.atlas.compare_asked) {
-        open_dialog(app, ctx);
+    if let Some(window) = app.atlas.compare_asked.take() {
+        app.in_window(window, |a| open_dialog(a, ctx));
     }
-    if let Some(DialogResult::Ok(result)) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(DIALOG_KEY)) {
-        let chosen = result.fields.text("old").unwrap_or_default().to_owned();
-        let changed_only = result.fields.bool("changed_only").unwrap_or(true);
-        let old = app.views.iter().map(|v| v.id).find(|id| id.0.to_string() == chosen);
-        if let (Some(old), Some((_, new))) = (old, app.active_ids()) {
-            start(app, ctx, old, new, Options { changed_only });
+    if let Some(window) = app.atlas.compare_dialog {
+        if app.has_window(window) {
+            app.in_window(window, |a| answer(a, ctx));
+        } else {
+            // The window closed with the dialog in it.
+            app.atlas.compare_dialog = None;
         }
     }
-    poll(app, ctx);
+    if let Some(window) = app.atlas.compare.as_ref().map(|job| job.window) {
+        app.in_window(window, |a| poll(a, ctx));
+    }
+}
+
+/// Start the comparison the dialog asked for, once it closes with Compare.
+fn answer(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    let Some(answer) = app.dialogs.take_by_id::<HostedParamDialog>(dialog_id(DIALOG_KEY)) else { return };
+    app.atlas.compare_dialog = None;
+    let DialogResult::Ok(result) = answer else { return };
+    let chosen = result.fields.text("old").unwrap_or_default().to_owned();
+    let changed_only = result.fields.bool("changed_only").unwrap_or(true);
+    let old = open_documents(app).into_iter().find(|id| id.0.to_string() == chosen);
+    if let (Some(old), Some((_, new))) = (old, app.active_ids()) {
+        start(app, ctx, old, new, Options { changed_only });
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -106,7 +143,7 @@ fn start(app: &mut PdfCraftApp, ctx: &egui::Context, old: DocId, new: DocId, opt
     });
     match spawned {
         Ok(_) => {
-            app.atlas.compare = Some(Job { name, progress, shown: (usize::MAX, 0), result: rx });
+            app.atlas.compare = Some(Job { window: app.current_window(), name, progress, shown: (usize::MAX, 0), result: rx });
             let label = "Reading the sheets…".to_owned();
             notices::set_progress(app, ProgressKey::Action, ProgressNotice { label, fraction: 0.0, cancellable: false });
         }

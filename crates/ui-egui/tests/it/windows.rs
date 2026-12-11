@@ -531,3 +531,39 @@ fn escape_or_a_drop_elsewhere_copies_nothing_and_a_drag_at_home_reorders() {
     assert_eq!(widths(&h, target), [402, 401], "the main window's own drag moves its page");
     assert_eq!(widths(&h, source), [301, 302, 303]);
 }
+
+/// Atlas ▸ Compare drawing sets… finds the old set in another window, and the overlay opens in
+/// the window the compare was chosen in.
+#[test]
+fn compare_drawing_sets_finds_the_old_set_in_another_window() {
+    let mut h = harness(&["old.pdf", "new.pdf"]);
+    let old = h.state().views[0].id;
+    // Clear of the main window's menu bar.
+    h.state_mut().queue_window_op(WindowOp::MoveTab { doc: old, from: WindowId::ROOT, to: None, at: Some(egui::pos2(900.0, 600.0)) });
+    apply_ops(&mut h);
+    h.run_steps(2);
+    let second = second_window(&h);
+    // A click on the main window's menu focuses it on a desktop; the embedded windows here don't.
+    h.state_mut().queue_window_op(WindowOp::Focus(WindowId::ROOT));
+    apply_ops(&mut h);
+    h.run_steps(2);
+    assert_eq!(names(h.state()), ["new.pdf"]);
+    h.get_by_label("Atlas").click();
+    h.run_steps(2);
+    h.get_by_label("Compare drawing sets…").click();
+    h.run_steps(6);
+    // The sets are the same, so only an overlay of every sheet opens a tab.
+    h.get_by_label("Only sheets that changed").click();
+    h.run_steps(2);
+    h.get_by_label("Compare").click();
+    for _ in 0..600 {
+        h.run_steps(1);
+        if h.state().session.docs().len() == 3 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    h.run_steps(2);
+    assert_eq!(names(h.state()), ["new.pdf", "Compare - new.pdf"], "the overlay opens in the main window");
+    assert_eq!(names_in(&mut h, second), ["old.pdf"]);
+}
