@@ -98,8 +98,11 @@ pub(crate) struct AtlasState {
     pub(crate) page_drop: Option<page_drop::PageDrop>,
     /// The drawing comparison running in the background.
     pub(crate) compare: Option<drawing_compare::Job>,
-    /// Compare drawing sets… was chosen: its dialog opens in the next pass, which has the context.
-    pub(crate) compare_asked: bool,
+    /// Compare drawing sets… was chosen in this window: its dialog opens there in the next pass,
+    /// which has the context.
+    pub(crate) compare_asked: Option<windows::WindowId>,
+    /// The window whose Compare drawing sets dialog is open.
+    pub(crate) compare_dialog: Option<windows::WindowId>,
 }
 
 impl AtlasState {
@@ -273,7 +276,7 @@ pub(crate) fn run_command(app: &mut PdfCraftApp, fired: &Fired) -> bool {
     } else if id == PANEL_COMMAND {
         open_panel(app);
     } else if id == COMPARE_COMMAND {
-        app.atlas.compare_asked = true;
+        app.atlas.compare_asked = Some(app.current_window());
     } else {
         takeoff_panel::export_csv(app);
     }
