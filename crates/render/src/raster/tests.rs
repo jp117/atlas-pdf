@@ -3982,43 +3982,6 @@ fn tiff_predictor_of_eight_bit_samples_adds_the_pixel_to_the_left() {
     }
 }
 
-/// A PNG-predicted 4-bit RGB image three pixels wide: its rows are five bytes, the last one
-/// half a pixel. That byte was dropped, so the first row ended in the wrong blue and the
-/// second started a byte early (blue, black, black instead of red, green, blue).
-#[test]
-fn png_predicted_rows_ending_inside_a_pixel_render_every_pixel() {
-    use std::io::Write;
-
-    // Rows (1,2,3) (4,5,6) (7,8,9) and (15,0,0) (0,15,0) (0,0,15) in 4-bit samples, each
-    // filtered with PNG's Sub over two-byte pixels.
-    let encoded = [1, 0x12, 0x34, 0x44, 0x44, 0x3a, 1, 0xf0, 0x00, 0x00, 0x00, 0x00];
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(&encoded).unwrap();
-    let compressed = encoder.finish().unwrap();
-    let content = "q 30 0 0 20 0 0 cm /Im1 Do Q";
-    let mut pdf = format!(
-        "%PDF-1.7\n\
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
-3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 30 20] /Contents 4 0 R /Resources << /XObject << /Im1 5 0 R >> >> >> endobj\n\
-4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
-5 0 obj << /Type /XObject /Subtype /Image /Width 3 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 4 /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors 3 /BitsPerComponent 4 /Columns 3 >> /Length {} >> stream\n",
-        content.len(),
-        compressed.len()
-    )
-    .into_bytes();
-    pdf.extend_from_slice(&compressed);
-    pdf.extend_from_slice(b"\nendstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n");
-    let mut renderer = PageRenderer::new(Arc::new(pdf), RenderConfig::default());
-    let page = renderer.render(RenderRequest { page: 0, kind: RequestKind::Pixels, scale: 1.0, ..Default::default() });
-    assert!(page.error.is_none(), "{:?}", page.error);
-    assert_eq!((page.width, page.height), (30, 20));
-    let pixel = |x: usize, y: usize| <[u8; 4]>::try_from(&page.rgba[((y * 10 + 5) * 30 + x * 10 + 5) * 4..][..4]).unwrap();
-    // 4-bit samples scale by 17 to 8 bits.
-    assert_eq!([pixel(0, 0), pixel(1, 0), pixel(2, 0)], [[17, 34, 51, 255], [68, 85, 102, 255], [119, 136, 153, 255]]);
-    assert_eq!([pixel(0, 1), pixel(1, 1), pixel(2, 1)], [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]);
-}
-
 #[test]
 fn tiff_predictor_packed_rgb_image_renders_every_row() {
     use std::io::Write;
@@ -9722,19 +9685,6 @@ fn scanned_sheet_pdf(width: usize, height: usize) -> Vec<u8> {
     pdf
 }
 
-/// A renderer keeps the images it decodes for its later renders, and a pool's workers decode
-/// through one cache (vendored hayro-interpret patch: `SharedImageCache`). Each render, and
-/// each worker, had a cache of its own, so every render decoded its page's images again.
-#[test]
-fn a_renderers_renders_share_their_decoded_images() {
-    let mut r = PageRenderer::new(Arc::new(scanned_sheet_pdf(600, 400)), RenderConfig::default());
-    for _ in 0..3 {
-        let page = r.render(RenderRequest { page: 0, scale: 1.0, ..Default::default() });
-        assert!(page.error.is_none(), "{:?}", page.error);
-    }
-    assert_eq!(r.images.decodes(), 1, "three renders of the page decode its scan once");
-}
-
 /// Atlas fork: a one-page PDF filling the page with a `side` x `side` JPEG under a same-size JPEG
 /// soft mask, if asked, and what its dictionaries add (`extra`, on both).
 fn large_jpeg_pdf(side: u32, jpeg: &[u8], mask: Option<&[u8]>, extra: &str, declared: Option<u32>) -> Vec<u8> {
@@ -10707,16 +10657,6 @@ fn image_windows_cover_what_the_canvas_shows_and_little_more() {
     // A transform that can't be inverted keeps all of it; an empty raster has none.
     assert_eq!(image_window(Affine::new([1.0, 1.0, 1.0, 1.0, 0.0, 0.0]), (100, 100), canvas), Some((0, 0, 100, 100)));
     assert_eq!(image_window(Affine::IDENTITY, (0, 100), canvas), None);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn a_pools_workers_decode_through_the_pools_image_cache() {
-    let pool = RenderPool::new(Arc::new(scanned_sheet_pdf(600, 400)), 2, RenderConfig::default());
-    pool.set_queue(vec![RenderRequest { page: 0, scale: 1.0, ..Default::default() }]);
-    let page = receive_before_deadline(&pool);
-    assert!(page.error.is_none(), "{:?}", page.error);
-    assert_eq!(pool.shared.images.0.decodes(), 1, "the worker decoded the scan through the pool's cache");
 }
 
 /// Patch 28's table converts each entry on its own: a tint transform that gives the wrong

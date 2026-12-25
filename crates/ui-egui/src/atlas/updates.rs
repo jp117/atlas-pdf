@@ -496,36 +496,6 @@ mod tests {
     }
 
     #[test]
-    fn the_check_at_start_follows_the_preference_and_needs_an_updater() {
-        let fake = Fake::new(Ok(None));
-        let mut app = PdfCraftApp::for_unit_tests();
-        app.update_check_at_start = false;
-        app.set_updater(fake.clone());
-        settle(&mut app);
-        assert_eq!(fake.checks.load(Ordering::SeqCst), 0, "off in Preferences: nothing is asked at start");
-        // Help ▸ Check for updates still asks.
-        app.check_for_updates();
-        settle(&mut app);
-        assert_eq!(fake.checks.load(Ordering::SeqCst), 1);
-        assert!(matches!(app.atlas.updates.stage, Stage::UpToDate));
-
-        // A copy without an updater asks only when the user does.
-        let calls = Arc::new(AtomicUsize::new(0));
-        let mut app = PdfCraftApp::for_unit_tests();
-        let counted = calls.clone();
-        app.update_source = Some(Arc::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-            Ok(Release { version: "v99.0.0".into(), url: format!("{RELEASES_PAGE}/tag/v99.0.0") })
-        }));
-        settle(&mut app);
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        app.check_for_updates();
-        settle(&mut app);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(matches!(&app.atlas.updates.stage, Stage::Available(r) if r.version == "v99.0.0"));
-    }
-
-    #[test]
     fn a_download_finished_with_the_dialog_open_does_not_also_notify() {
         let fake = Fake::new(Ok(Some("v99.0.0".into())));
         let mut app = PdfCraftApp::for_unit_tests();

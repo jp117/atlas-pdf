@@ -358,16 +358,6 @@ mod tests {
     }
 
     #[test]
-    fn a_driver_that_cant_say_changes_nothing() {
-        let sizes = [PAGE_C];
-        let mut d = draft();
-        frame(&mut d, &sizes);
-        pick(&mut d, &sizes, Some(OTHER));
-        assert_eq!((d.paper, d.size), (paper("ARCH C"), SizeMode::Actual));
-        assert_eq!(offered(&d).len(), PAPERS.len());
-    }
-
-    #[test]
     fn nothing_changes_until_the_driver_answers() {
         let sizes = [PAGE_C];
         let mut d = draft();

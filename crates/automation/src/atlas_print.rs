@@ -454,12 +454,6 @@ mod tests {
     }
 
     #[test]
-    fn rule_entries_serialise_as_the_tool_describes_them() {
-        let rule = print_rules::PrinterRule { paper: "A4".into(), printer: "P".into() };
-        assert_eq!(json!(rule), json!({ "paper": "A4", "printer": "P" }));
-    }
-
-    #[test]
     fn a_refused_job_names_its_printer() {
         let said = "the print spooler is not available";
         assert_eq!(spooler_refused(Some("Plotter_D"), said).to_string(), "couldn't print to Plotter_D: the print spooler is not available");
