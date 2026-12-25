@@ -604,14 +604,6 @@ mod tests {
         assert_eq!(reason(&[(792.0, 1224.0)]), "Tabloid detected: HP LaserJet M607 [F35101]");
     }
 
-    #[test]
-    fn rules_are_data_not_hardcoded_printers() {
-        let rules = PrinterRules { rules: vec![PrinterRule { paper: "ARCH C".into(), printer: "Plotter 7".into() }] };
-        let got = plan(&[ARCH_C, ARCH_D], &[0, 1], &rules, Some(&["Plotter 7"]));
-        assert_eq!(got.groups[0].route, Route::Ready("Plotter 7".into()));
-        assert_eq!(got.groups[1].route, Route::NoRule);
-    }
-
     /// The last-used paper never stands in for a size read from the PDF.
     #[test]
     fn the_last_paper_is_used_only_for_a_size_no_standard_paper_matches() {

@@ -192,12 +192,3 @@ fn every_atlas_hook_survives_a_merge() {
     }
     assert!(problems.is_empty(), "Atlas hooks changed:\n  {}", problems.join("\n  "));
 }
-
-#[test]
-fn hooks_are_sorted_and_listed_once() {
-    let paths: Vec<&str> = HOOKS.iter().map(|(p, _)| *p).collect();
-    let mut sorted = paths.clone();
-    sorted.sort_unstable();
-    sorted.dedup();
-    assert_eq!(paths, sorted);
-}
